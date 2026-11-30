@@ -2,10 +2,13 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
+import os
+import re
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from .automatic import Catalog
 from .mesh import load_mesh
 from .project import CrealityAdapter, installations, open_in_creality, output_file, rectangle
 from .viewer import Viewer
@@ -22,10 +25,12 @@ class App:
         self.busy = False
         self.adapter = CrealityAdapter()
         self.mesh = self.source = self.template = self.profile = self.exported = None
-        self.executable = None
+        self.executable = self.catalog = None
+        self.nozzle, self.material = tk.StringVar(), tk.StringVar()
+        self.preferences = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "state") / "K1CPrintOptimizer" / "seleccion.json"
         self.status = tk.StringVar(value="Listo")
         self.engine = tk.StringVar(value="Buscando Creality Print…")
-        self.profile_label = tk.StringVar(value="Selecciona una plantilla 3MF de la K1C.")
+        self.profile_label = tk.StringVar(value="Elige la boquilla y el filamento que tienes montados.")
         self.analysis = tk.StringVar(value="Importa una pieza para calcular sus dimensiones.")
         self.layer, self.infill, self.holes = (tk.StringVar() for _ in range(3))
         root.columnconfigure(1, weight=1)
@@ -34,15 +39,28 @@ class App:
         left = ttk.Frame(root, padding=16)
         left.grid(row=0, column=0, sticky="ns")
         self.button(left, "Importar STL o 3MF", self.import_mesh)
-        self.button(left, "Elegir perfil desde 3MF", self.import_profile)
-        ttk.Label(left, textvariable=self.profile_label, wraplength=230).pack(fill="x", pady=12)
-        for label, variable in (("Altura de capa (mm)", self.layer), ("Relleno (%)", self.infill),
-                                ("Compensación de agujeros (mm)", self.holes)):
+        for label, variable in (("Boquilla montada (mm)", self.nozzle), ("Filamento de la bobina", self.material)):
             ttk.Label(left, text=label).pack(anchor="w", pady=(8, 2))
-            ttk.Entry(left, textvariable=variable).pack(fill="x")
+            combo = ttk.Combobox(left, textvariable=variable, state="readonly", width=25)
+            combo.pack(fill="x")
+            if variable is self.nozzle:
+                self.nozzle_box = combo
+                combo.bind("<<ComboboxSelected>>", self.select_nozzle)
+            else:
+                self.material_box = combo
+                combo.bind("<<ComboboxSelected>>", self.select_material)
+        ttk.Label(left, textvariable=self.profile_label, wraplength=230).pack(fill="x", pady=12)
+        advanced = tk.Menu(root)
+        file_menu = tk.Menu(advanced, tearoff=False)
+        advanced.add_cascade(label="Proyecto", menu=file_menu)
+        file_menu.add_command(label="Guardar proyecto", command=self.save)
+        file_menu.add_command(label="Abrir proyecto", command=self.restore)
+        file_menu.add_command(label="Usar plantilla personal", command=self.import_profile)
+        file_menu.add_command(label="Localizar Creality Print", command=self.locate)
+        file_menu.add_command(label="Editar ajustes", command=self.edit_settings)
+        root.config(menu=advanced)
+        for variable in (self.layer, self.infill, self.holes):
             variable.trace_add("write", self.mark_edited)
-        ttk.Label(left, text="Deja la compensación vacía para conservar la de la plantilla.",
-                  wraplength=230).pack(anchor="w", pady=12)
 
         self.viewer = Viewer(root)
         self.viewer.grid(row=0, column=1, sticky="nsew")
@@ -55,9 +73,7 @@ class App:
         footer = ttk.Frame(root, padding=12)
         footer.grid(row=1, column=0, columnspan=3, sticky="ew")
         for label, command in (
-            ("Analizar pieza", self.analyze), ("Generar 3MF", self.export),
-            ("Abrir en Creality Print", self.open_result), ("Guardar proyecto", self.save),
-            ("Abrir proyecto", self.restore), ("Salir", root.destroy),
+            ("Guardar 3MF preparado", self.export), ("Abrir en Creality Print", self.open_result),
         ):
             ttk.Button(footer, text=label, command=command).pack(side="left", padx=4)
         ttk.Label(root, textvariable=self.status, padding=(16, 5)).grid(
@@ -75,6 +91,8 @@ class App:
         if self.busy:
             return
         self.busy = True
+        self.nozzle_box.configure(state="disabled")
+        self.material_box.configure(state="disabled")
         self.status.set(label)
         future = self.pool.submit(job)
 
@@ -83,6 +101,8 @@ class App:
                 self.root.after(70, poll)
                 return
             self.busy = False
+            self.nozzle_box.configure(state="readonly")
+            self.material_box.configure(state="readonly")
             try:
                 result = future.result()
                 self.status.set("Listo")
@@ -96,12 +116,81 @@ class App:
         self.status.set("Operación fallida")
         messagebox.showerror("K1C Print Optimizer", f"{error}\n\nConsulta el registro si el error se repite.")
 
+    def edit_settings(self):
+        if self.busy or self.profile is None:
+            return
+        box = tk.Toplevel(self.root)
+        box.title("Ajustes del proyecto")
+        for label, variable in (("Altura de capa (mm)", self.layer), ("Relleno (%)", self.infill),
+                                ("Compensación de agujeros (mm)", self.holes)):
+            ttk.Label(box, text=label).pack(anchor="w", padx=12)
+            ttk.Entry(box, textvariable=variable).pack(padx=12, pady=4)
+        ttk.Button(box, text="Cerrar", command=box.destroy).pack(pady=8)
+        box.grab_set()
+
+    def locate(self):
+        if self.busy:
+            return
+        name = filedialog.askopenfilename(title="Localiza CrealityPrint.exe",
+                                          filetypes=[("Creality Print", "CrealityPrint.exe")])
+        if name:
+            path = Path(name)
+            self.set_installation([(path, path.parent.name)])
+
     def set_installation(self, found):
-        if found:
-            self.executable, version = found[0]
-            self.engine.set(f"Creality Print · {version}\n{self.executable}")
-        else:
-            self.engine.set("Creality Print no detectado. Puedes elegir su ejecutable al abrir un resultado.")
+        for exe, version in found:
+            match = re.search(r"(?<![0-9])7\.[23](?:\.\d+)*(?![0-9])", version)
+            directory = exe.parent / "resources" / "profiles"
+            if not match or not (directory / "Creality.json").is_file():
+                continue
+            catalog = Catalog(directory, match.group())
+            if not catalog.nozzles:
+                continue
+            self.executable, self.catalog = exe, catalog
+            self.engine.set(f"Creality Print · {version}")
+            self.nozzle_box.configure(values=sorted(catalog.nozzles))
+            try:
+                saved = json.loads(self.preferences.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                saved = {}
+            if isinstance(saved, dict) and saved.get("nozzle") in catalog.nozzles:
+                self.nozzle.set(saved["nozzle"])
+                self.select_nozzle()
+                if saved.get("material") in catalog.materials(self.nozzle.get()):
+                    self.material.set(saved["material"])
+                    self.select_material()
+            return
+        self.engine.set("Faltan los perfiles instalados de Creality Print 7.2/7.3. Usa Proyecto → Localizar Creality Print o carga una plantilla personal.")
+
+    def select_nozzle(self, event=None):
+        self.material_box.configure(values=self.catalog.materials(self.nozzle.get()))
+        self.material.set("")
+        self.profile = self.template = self.exported = self.viewer.bed = None
+        self.viewer.schedule()
+        self.profile_label.set("Elige el filamento de la bobina.")
+
+    def select_material(self, event=None):
+        self.profile = self.exported = self.template = None
+        try:
+            self.preferences.parent.mkdir(parents=True, exist_ok=True)
+            self.preferences.write_text(json.dumps({"nozzle": self.nozzle.get(),
+                                                    "material": self.material.get()}), encoding="utf-8")
+        except OSError:
+            logging.exception("No se pudo recordar la selección")
+        self.prepare()
+
+    def prepare(self):
+        if self.busy or not self.mesh or not self.catalog or not self.material.get():
+            return
+        mesh = self.mesh
+        nozzle, material = self.nozzle.get(), self.material.get()
+        def apply(result):
+            profile, reason = result
+            self.set_profile(None, profile)
+            self.analyze()
+            self.analysis.set(self.analysis.get() + "\n\n" + reason)
+        self.background("Preparando los ajustes de la pieza…",
+                        lambda: self.catalog.recommend(mesh, nozzle, material), apply)
 
     def import_mesh(self):
         if self.busy:
@@ -111,10 +200,14 @@ class App:
             self.background("Validando geometría…", lambda: load_mesh(path),
                             lambda mesh: self.set_mesh(path, mesh))
 
-    def set_mesh(self, path, mesh):
+    def set_mesh(self, path, mesh, prepare=True):
         self.source, self.mesh, self.exported = Path(path), mesh, None
         self.viewer.show(mesh)
         self.analyze()
+        if prepare and not self.template:
+            self.profile_label.set("Preparando la pieza…" if self.material.get() else "Elige la boquilla y el filamento.")
+            self.profile = None
+            self.prepare()
 
     def import_profile(self):
         if self.busy:
@@ -128,7 +221,10 @@ class App:
     def set_profile(self, path, profile):
         application, config = profile
         xs, ys, _ = rectangle(config)
-        self.template, self.profile = Path(path), profile
+        self.template, self.profile = Path(path) if path else None, profile
+        if path:
+            self.material.set("")
+            self.nozzle.set("")
         self.viewer.bed = xs[1]-xs[0], ys[1]-ys[0]
         self.viewer.schedule()
         self.layer.set(str(config.get("layer_height", "")))
@@ -137,7 +233,7 @@ class App:
         self.profile_label.set(
             f"Creality K1C · {config['nozzle_diameter'][0]} mm\n"
             f"{config['filament_type'][0]} · {config['filament_settings_id'][0]}\n"
-            f"{config.get('print_settings_id', 'Proceso de la plantilla')}\n{application}"
+            f"Capa {self.layer.get()} mm · Relleno {self.infill.get()} %"
         )
 
     def analyze(self):
@@ -168,11 +264,11 @@ class App:
             changes["xy_hole_compensation"] = f"{compensation:g}"
         return changes
 
-    def export(self):
+    def export(self, open_after=False):
         if self.busy:
             return
         if self.mesh is None or self.profile is None:
-            messagebox.showinfo("Generar 3MF", "Importa una pieza y selecciona una plantilla de la K1C.")
+            messagebox.showinfo("Generar 3MF", "Carga la pieza y elige tu boquilla y filamento.")
             return
         try:
             changes = self.changes()
@@ -186,21 +282,23 @@ class App:
             mesh, name, profile = self.mesh, self.source.stem, self.profile
             self.background("Generando proyecto 3MF…",
                             lambda: self.adapter.export(path, mesh, name, profile, changes),
-                            lambda _: self.export_complete(path, changes))
+                            lambda _: self.export_complete(path, changes, open_after))
 
-    def export_complete(self, path, changes):
+    def export_complete(self, path, changes, open_after):
         try:
             current = self.changes()
         except ValueError:
             current = None
         self.exported = Path(path) if current == changes else None
         self.status.set(f"Archivo guardado en {path}")
+        if open_after and self.exported:
+            self.open_result()
 
     def open_result(self):
         if self.busy:
             return
         if self.exported is None:
-            messagebox.showinfo("Abrir en Creality Print", "Genera el 3MF con los ajustes actuales.")
+            self.export(open_after=True)
             return
         if self.executable is None:
             selected = filedialog.askopenfilename(title="Selecciona CrealityPrint.exe",
@@ -222,6 +320,7 @@ class App:
         if not path:
             return
         data = {"schema": 1, "source": str(self.source),
+                "nozzle": self.nozzle.get(), "material": self.material.get(),
                 "template": str(self.template) if self.template else None,
                 "layer": self.layer.get(), "infill": self.infill.get(), "holes": self.holes.get()}
         try:
@@ -248,16 +347,24 @@ class App:
                 raise ValueError("Formato de proyecto incompatible.")
             mesh = load_mesh(data["source"])
             profile = self.adapter.read_profile(data["template"]) if data["template"] else None
+            if not profile and data.get("material"):
+                if not self.catalog:
+                    raise ValueError("Localiza Creality Print para recuperar los perfiles de este proyecto.")
+                profile, _ = self.catalog.recommend(mesh, data["nozzle"], data["material"])
             return data, mesh, profile
 
         def apply(result):
             data, mesh, profile = result
+            self.nozzle.set(data.get("nozzle", ""))
+            self.material.set(data.get("material", ""))
+            if self.catalog and self.nozzle.get() in self.catalog.nozzles:
+                self.material_box.configure(values=self.catalog.materials(self.nozzle.get()))
             if profile:
                 self.set_profile(data["template"], profile)
             else:
                 self.profile = self.template = self.viewer.bed = None
-                self.profile_label.set("Selecciona una plantilla 3MF de la K1C.")
-            self.set_mesh(data["source"], mesh)
+                self.profile_label.set("Elige la boquilla y el filamento que tienes montados.")
+            self.set_mesh(data["source"], mesh, prepare=False)
             self.layer.set(data["layer"])
             self.infill.set(data["infill"])
             self.holes.set(data["holes"])

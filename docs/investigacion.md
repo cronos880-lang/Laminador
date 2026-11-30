@@ -19,3 +19,10 @@ Creality Print local es la primera opción porque usa los perfiles que se revisa
 Python 3.12 y Tk permitieron implementar y probar este alcance con la biblioteca estándar. Godot estaba disponible en Linux, pero añadir un motor gráfico separado complicaría la instalación inicial. Rust no estaba en el PATH de este entorno y no se necesita para el volumen de cálculo probado. ArtCraft y REA no estaban expuestos como herramientas MCP aquí. El flujo no requiere generación de recursos visuales y se comprobó directamente mediante Python, Tk y la inspección de los repositorios.
 
 Para cerrar la V0.1, ejecutar el flujo del README con un 3MF guardado en cada línea de Creality Print que se quiera soportar. Registrar versión y compilación, equivalencia de ajustes visibles, guardado y reapertura del proyecto y resultado de laminado en local. La prueba solo necesita un modelo pequeño y no implica enviar trabajos a la K1C.
+
+
+## Preparación automática desde STL
+
+El flujo principal lee el índice local Creality.json y resuelve las herencias de máquina, proceso y filamento. El adaptador selecciona el proceso más fino cuando las caras inclinadas representan más del 1 % del área. En cuerpos predominantemente ortogonales calcula el error de redondeo de la altura total para cada altura de capa disponible, considerando la primera capa. Estas reglas priorizan el acabado y no predicen tolerancias físicas. La detección aproximada de voladizos utiliza el ángulo del proceso y la orientación de las normales. El laminador determina los soportes finales.
+
+Los formatos escalares y vectoriales registrados en k1c/formats.json proceden de los tipos públicos de ajustes de las versiones 7.2.1 y 7.3.0. Las temperaturas, velocidades y demás valores se leen en la instalación del usuario. [Referencia de tipos](https://github.com/sairaph/creality-slicer-mcp/tree/c06500c8126ed4ed367f090cd662dff6cbb34523/internal/catalog/data)
