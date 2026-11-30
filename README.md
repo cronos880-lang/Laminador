@@ -7,7 +7,8 @@ Aplicación ligera para Windows. Al cargar un STL, examina sus caras y sus dimen
 1. Extrae el ZIP en una carpeta nueva. Ejecuta `iniciar.cmd` con Python 3.12 para Windows, Tcl/Tk, el lanzador `py` y Creality Print 7.2 o 7.3 instalados.
 2. Elige la **boquilla montada** y el **filamento de la bobina**. El programa recuerda la combinación. Si cambias de bobina o boquilla, actualiza esa selección.
 3. Pulsa **Importar STL o 3MF**. El programa comprueba si la pieza cabe, calcula la configuración en segundo plano y muestra el motivo de la elección. Conserva la orientación del archivo.
-4. Pulsa **Abrir en Creality Print**, elige un nombre para el 3MF y revisa la vista previa del laminado. También puedes pulsar **Guardar 3MF preparado** para abrirlo después.
+4. Los campos **Altura de capa (mm)** y **Relleno (%)** muestran la propuesta en la pantalla principal. Puedes escribir tus propios valores antes de exportar.
+5. Pulsa **Abrir en Creality Print**, elige un nombre para el 3MF y revisa la vista previa del laminado. También puedes pulsar **Guardar 3MF preparado** para abrirlo después.
 
 El material aporta sus temperaturas y refrigeración. La pieza determina qué proceso de capa se usa y si hay superficies descendentes que aconsejan activar los soportes del laminador. Esta estimación depende de la orientación y del sentido de las caras del STL. Si no se encuentra la instalación, usa **Proyecto → Localizar Creality Print**. Para perfiles personalizados sigue disponible **Proyecto → Usar plantilla personal**.
 
@@ -17,7 +18,7 @@ El material aporta sus temperaturas y refrigeración. La pieza determina qué pr
 
 - La búsqueda automática usa los perfiles de fábrica instalados para el modelo Creality K1C y lee su cadena de herencia. La detección de la aplicación usa el Registro de Windows y las carpetas estándar de Creality. El nombre de la carpeta es solo una pista si falta la versión del Registro.
 - Al importar geometría 3MF se combinan las mallas y sus transformaciones en una pieza y una placa de salida. El color, los modificadores semánticos, los soportes pintados y la separación por placas quedan fuera de esta importación.
-- El exportador centra la caja de la pieza sobre la base del perfil, baja la pieza a Z = 0 y comprueba dimensiones. Creality Print debe comprobar zonas excluidas y restricciones de laminado. El visor dibuja una muestra para mallas de más de 5.000 triángulos. La importación admite hasta 400.000 triángulos y archivos de hasta 96 MiB.
+- El exportador centra la caja de la pieza sobre la base del perfil, baja la pieza a Z = 0 y comprueba dimensiones. Creality Print debe comprobar zonas excluidas y restricciones de laminado. El visor encuadra la pieza, dibuja todas las caras con sombreado y calcula la superficie visible por píxel. La importación admite hasta 400.000 triángulos y archivos de hasta 96 MiB.
 - La aplicación abre el editor local por petición del usuario. La exportación carece de G-code y de acciones de impresora.
 - El registro rotativo en Windows está en `%LOCALAPPDATA%\K1CPrintOptimizer\diagnostico.log`.
 
@@ -25,6 +26,6 @@ El material aporta sus temperaturas y refrigeración. La pieza determina qué pr
 
 Ejecuta `py -3.12 -m unittest discover -s tests -v`. Las pruebas cubren STL ASCII/binario, límites, referencias inválidas y lectura de los ajustes y geometría en los 3MF generados. Los metadatos de entrada de las pruebas son sintéticos. Se ejercitó la interfaz con Tk sobre Linux, con diálogos de archivo simulados y operaciones reales de importación, exportación, guardado y reapertura.
 
-`mesh.py` valida e importa geometría. `viewer.py` renderiza la vista. `project.py` contiene el adaptador Creality y la detección del ejecutable. `__main__.py` coordina la interfaz, el trabajo en segundo plano y el guardado local. El optimizador automático y la calibración corresponden a hitos posteriores.
+`mesh.py` valida e importa geometría. `viewer.py` renderiza la vista. `project.py` contiene el adaptador Creality y la detección del ejecutable. `__main__.py` coordina la interfaz, el trabajo en segundo plano y el guardado local. El módulo automatic.py selecciona el proceso y comprueba voladizos. La calibración con mediciones corresponde a un hito posterior.
 
 [Investigación técnica y comprobaciones pendientes](docs/investigacion.md)

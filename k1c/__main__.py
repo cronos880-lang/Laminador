@@ -50,6 +50,12 @@ class App:
                 self.material_box = combo
                 combo.bind("<<ComboboxSelected>>", self.select_material)
         ttk.Label(left, textvariable=self.profile_label, wraplength=230).pack(fill="x", pady=12)
+        self.print_fields = []
+        for label, variable in (("Altura de capa (mm)", self.layer), ("Relleno (%)", self.infill)):
+            ttk.Label(left, text=label).pack(anchor="w", pady=(8, 2))
+            entry = ttk.Entry(left, textvariable=variable, state="disabled")
+            entry.pack(fill="x")
+            self.print_fields.append(entry)
         advanced = tk.Menu(root)
         file_menu = tk.Menu(advanced, tearoff=False)
         advanced.add_cascade(label="Proyecto", menu=file_menu)
@@ -76,6 +82,7 @@ class App:
             ("Guardar 3MF preparado", self.export), ("Abrir en Creality Print", self.open_result),
         ):
             ttk.Button(footer, text=label, command=command).pack(side="left", padx=4)
+        ttk.Button(footer, text="Salir", command=root.destroy).pack(side="right", padx=4)
         ttk.Label(root, textvariable=self.status, padding=(16, 5)).grid(
             row=2, column=0, columnspan=3, sticky="ew")
         root.protocol("WM_DELETE_WINDOW", root.destroy)
@@ -93,6 +100,8 @@ class App:
         self.busy = True
         self.nozzle_box.configure(state="disabled")
         self.material_box.configure(state="disabled")
+        for entry in self.print_fields:
+            entry.state(["disabled"])
         self.status.set(label)
         future = self.pool.submit(job)
 
@@ -109,7 +118,16 @@ class App:
                 done(result)
             except Exception as error:
                 self.fail(error)
+            finally:
+                self.refresh_fields()
         self.root.after(70, poll)
+
+    def refresh_fields(self):
+        for entry in self.print_fields:
+            entry.state(["!disabled"] if self.profile and not self.busy else ["disabled"])
+        if self.profile is None:
+            self.layer.set("")
+            self.infill.set("")
 
     def fail(self, error):
         logging.exception("Operación fallida")
@@ -167,6 +185,7 @@ class App:
         self.material.set("")
         self.profile = self.template = self.exported = self.viewer.bed = None
         self.viewer.schedule()
+        self.refresh_fields()
         self.profile_label.set("Elige el filamento de la bobina.")
 
     def select_material(self, event=None):
@@ -233,7 +252,7 @@ class App:
         self.profile_label.set(
             f"Creality K1C · {config['nozzle_diameter'][0]} mm\n"
             f"{config['filament_type'][0]} · {config['filament_settings_id'][0]}\n"
-            f"Capa {self.layer.get()} mm · Relleno {self.infill.get()} %"
+            f"Proceso: {config.get('print_settings_id', 'plantilla personal')}"
         )
 
     def analyze(self):
@@ -246,8 +265,11 @@ class App:
                           "Al exportar, la pieza se centra en la base y se conserva su orientación.")
 
     def changes(self):
-        layer = float(self.layer.get().replace(",", "."))
-        infill = float(self.infill.get().replace(",", "."))
+        try:
+            layer = float(self.layer.get().replace(",", "."))
+            infill = float(self.infill.get().replace(",", "."))
+        except ValueError:
+            raise ValueError("Introduce un número en la altura de capa y en el relleno.") from None
         config = self.profile[1]
         nozzle = float(config["nozzle_diameter"][0])
         if not 0 < layer <= nozzle:
