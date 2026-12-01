@@ -187,7 +187,7 @@ class App:
             if nozzle not in catalog.nozzles:
                 nozzle = "0.4" if "0.4" in catalog.nozzles else next(iter(sorted(catalog.nozzles)))
             self.nozzle.set(nozzle)
-            self.material.set(saved.get("material", "Generic PLA"))
+            self.material.set(saved.get("material", "") if saved.get("material_elegido") is True else "")
             self.select_nozzle()
             return
         self.engine.set("Faltan los perfiles instalados de Creality Print 7.2/7.3. Usa Proyecto → Localizar Creality Print o carga una plantilla personal.")
@@ -226,7 +226,7 @@ class App:
         self.material_box.configure(values=materials)
         material = self.material.get()
         if material not in materials:
-            material = "Generic PLA" if "Generic PLA" in materials else ""
+            material = ""
         self.material.set(material)
         self.profile = self.template = self.exported = self.viewer.bed = None
         self.viewer.schedule()
@@ -241,7 +241,7 @@ class App:
         try:
             self.preferences.parent.mkdir(parents=True, exist_ok=True)
             self.preferences.write_text(json.dumps({"nozzle": self.nozzle.get(),
-                                                    "material": self.material.get()}), encoding="utf-8")
+                                                    "material": self.material.get(), "material_elegido": True}), encoding="utf-8")
         except OSError:
             logging.exception("No se pudo recordar la selección")
         self.prepare()
