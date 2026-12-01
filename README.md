@@ -5,7 +5,7 @@ Aplicación ligera para Windows. Al cargar un STL, examina sus caras y sus dimen
 ## Preparar una pieza
 
 1. Extrae el ZIP en una carpeta nueva. Ejecuta `iniciar.cmd` con Python 3.12 para Windows, Tcl/Tk, el lanzador `py` y Creality Print 7.2 o 7.3 instalados.
-2. Elige la **boquilla montada** y el **filamento de la bobina**. El programa recuerda la combinación. Si cambias de bobina o boquilla, actualiza esa selección.
+2. Revisa la **boquilla montada** y el **filamento de la bobina**. Al empezar se proponen 0,4 mm y Generic PLA si están instalados. Cada modo muestra altura de capa y relleno desde el inicio. Puedes aceptar o editar ambos campos antes de cargar tu primer STL. El programa recuerda la combinación. Si cambias de bobina o boquilla, actualiza esa selección.
 3. Pulsa **Importar STL o 3MF**. El programa comprueba si la pieza cabe, calcula la configuración en segundo plano y muestra el motivo de la elección. En STL con forma de placa y una cara lateral plana de apoyo amplio, la coloca sobre esa cara. El panel de análisis indica el cambio.
 4. Elige **Pruebas**, **Estándar**, **Mecánica** o **Visual**. Los campos **Altura de capa (mm)** y **Relleno (%)** muestran la propuesta en la pantalla principal. Puedes escribir tus propios valores antes de exportar.
 5. Pulsa **Abrir en Creality Print**, elige un nombre para el 3MF y revisa la vista previa del laminado. También puedes pulsar **Guardar 3MF preparado** para abrirlo después.

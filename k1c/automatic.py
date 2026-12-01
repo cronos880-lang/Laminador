@@ -70,30 +70,30 @@ class Catalog:
                    if name.endswith(suffix)]
         if not presets:
             raise ValueError("Falta un proceso de la K1C para esta boquilla.")
-        low, high = mesh.bounds()
         printer = self.resolve("machine", machine)
-        xs, ys, height = rectangle(printer)
-        if any(b-a > limit for a, b, limit in zip(low, high, (xs[1]-xs[0], ys[1]-ys[0], height))):
-            raise ValueError("La pieza excede la base o la altura disponible en esta orientación.")
-        # Cross products are twice the triangle area; use them to ignore tiny bevels.
-        area = sloped_area = 0.
+        area = sloped_area = volume = 0.
         downward = []
-        volume = 0.
-        for face in mesh.faces:
-            a, b, c = (mesh.vertices[i] for i in face)
-            u = [y-x for x, y in zip(a, b)]
-            v = [y-x for x, y in zip(a, c)]
-            nx, ny, nz = u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]
-            size = hypot(nx, ny, nz)
-            if not size:
-                continue
-            area += size
-            vertical = nz / size
-            if .01 < abs(vertical) < .9999:
-                sloped_area += size
-            volume += sum((x-y)*n for x, y, n in zip(a, low, (nx, ny, nz)))
-            if max(a[2], b[2], c[2]) > low[2]+1e-6:
-                downward.append(vertical)
+        if mesh is not None:
+            low, high = mesh.bounds()
+            xs, ys, height = rectangle(printer)
+            if any(b-a > limit for a, b, limit in zip(low, high, (xs[1]-xs[0], ys[1]-ys[0], height))):
+                raise ValueError("La pieza excede la base o la altura disponible en esta orientación.")
+            # Cross products are twice the triangle area; use them to ignore tiny bevels.
+            for face in mesh.faces:
+                a, b, c = (mesh.vertices[i] for i in face)
+                u = [y-x for x, y in zip(a, b)]
+                v = [y-x for x, y in zip(a, c)]
+                nx, ny, nz = u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]
+                size = hypot(nx, ny, nz)
+                if not size:
+                    continue
+                area += size
+                vertical = nz / size
+                if .01 < abs(vertical) < .9999:
+                    sloped_area += size
+                volume += sum((x-y)*n for x, y, n in zip(a, low, (nx, ny, nz)))
+                if max(a[2], b[2], c[2]) > low[2]+1e-6:
+                    downward.append(vertical)
         if mode == "Pruebas":
             process = max(presets, key=lambda p: float(p["layer_height"]))
             reason = "Para la prueba rápida se elige el proceso con la capa más gruesa disponible y un relleno del 10 %. Se reducen las tapas a dos capas por cara."
@@ -105,7 +105,7 @@ class Catalog:
             reason = ("Proceso normal de la boquilla y 35 % de relleno para uso funcional."
                       if mode == "Estándar" else
                       "Se refuerza el contorno con al menos cuatro paredes y se propone 45 % de relleno.")
-        elif sloped_area > area * .01:
+        elif mesh is None or sloped_area > area * .01:
             process = min(presets, key=lambda p: float(p["layer_height"]))
             reason = "Hay superficies inclinadas. Se usa el proceso de capa más fina disponible para reducir el escalonado."
         else:
@@ -116,6 +116,8 @@ class Catalog:
                 return round(abs(first + round(span/layer)*layer - (high[2]-low[2])), 6), layer
             process = min(presets, key=height_error)
             reason = "Predominan caras planas. Se prioriza la altura de capa que mejor reproduce la altura total, con preferencia por el acabado fino."
+        if mesh is None:
+            reason = "Propuesta inicial. Carga una pieza para analizar su geometría."
         filament_data = self.resolve("filament", filament)
         config = {**printer, **process, **filament_data}
         for key in ("type", "name", "inherits", "from", "version", "instantiation",

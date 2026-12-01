@@ -182,18 +182,19 @@ class App:
                 saved = json.loads(self.preferences.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 saved = {}
-            if isinstance(saved, dict) and saved.get("nozzle") in catalog.nozzles:
-                self.nozzle.set(saved["nozzle"])
-                self.select_nozzle()
-                if saved.get("material") in catalog.materials(self.nozzle.get()):
-                    self.material.set(saved["material"])
-                    self.select_material()
+            saved = saved if isinstance(saved, dict) else {}
+            nozzle = saved.get("nozzle", "0.4")
+            if nozzle not in catalog.nozzles:
+                nozzle = "0.4" if "0.4" in catalog.nozzles else next(iter(sorted(catalog.nozzles)))
+            self.nozzle.set(nozzle)
+            self.material.set(saved.get("material", "Generic PLA"))
+            self.select_nozzle()
             return
         self.engine.set("Faltan los perfiles instalados de Creality Print 7.2/7.3. Usa Proyecto → Localizar Creality Print o carga una plantilla personal.")
 
     def select_mode(self, event=None):
         if self.profile:
-            self.mode_edits[self.active_mode] = self.field_values()
+            self.remember_fields()
         self.active_mode = self.mode.get()
         self.exported = None
         if self.template:
@@ -206,21 +207,33 @@ class App:
     def field_values(self):
         return [self.layer.get(), self.infill.get(), self.holes.get()]
 
+    def remember_fields(self):
+        defaults = self.profile[1]
+        suggested = [str(defaults.get("layer_height", "")),
+                     str(defaults.get("sparse_infill_density", "")).rstrip("%"), ""]
+        self.mode_edits[self.active_mode] = [value if value != initial else None
+                                            for value, initial in zip(self.field_values(), suggested)]
+
     def restore_fields(self):
-        if self.active_mode in self.mode_edits:
-            layer, infill, holes = self.mode_edits[self.active_mode]
-            self.layer.set(layer)
-            self.infill.set(infill)
-            self.holes.set(holes)
+        for variable, value in zip((self.layer, self.infill, self.holes),
+                                   self.mode_edits.get(self.active_mode, [])):
+            if value is not None:
+                variable.set(value)
 
     def select_nozzle(self, event=None):
         self.mode_edits.clear()
-        self.material_box.configure(values=self.catalog.materials(self.nozzle.get()))
-        self.material.set("")
+        materials = self.catalog.materials(self.nozzle.get())
+        self.material_box.configure(values=materials)
+        material = self.material.get()
+        if material not in materials:
+            material = "Generic PLA" if "Generic PLA" in materials else ""
+        self.material.set(material)
         self.profile = self.template = self.exported = self.viewer.bed = None
         self.viewer.schedule()
         self.refresh_fields()
         self.profile_label.set("Elige el filamento de la bobina.")
+        if material:
+            self.select_material()
 
     def select_material(self, event=None):
         self.mode_edits.clear()
@@ -234,7 +247,7 @@ class App:
         self.prepare()
 
     def prepare(self):
-        if self.busy or not self.mesh or not self.catalog or not self.material.get():
+        if self.busy or not self.catalog or not self.material.get():
             return
         mesh = self.mesh
         nozzle, material, mode = self.nozzle.get(), self.material.get(), self.mode.get()
@@ -242,8 +255,11 @@ class App:
             profile, reason = result
             self.set_profile(None, profile)
             self.restore_fields()
-            self.analyze()
-            self.analysis.set(self.analysis.get() + "\n\n" + reason)
+            if mesh is None:
+                self.analysis.set(reason)
+            else:
+                self.analyze()
+                self.analysis.set(self.analysis.get() + "\n\n" + reason)
         self.background("Preparando los ajustes de la pieza…",
                         lambda: self.catalog.recommend(mesh, nozzle, material, mode), apply)
 
@@ -257,7 +273,10 @@ class App:
                 return place_flat(mesh) if Path(path).suffix.lower() == ".stl" else (mesh, "")
             def apply(result):
                 mesh, self.orientation = result
-                self.mode_edits.clear()
+                if self.mesh is None and self.profile:
+                    self.remember_fields()
+                elif self.mesh is not None:
+                    self.mode_edits.clear()
                 self.set_mesh(path, mesh)
             self.background("Validando geometría…", read, apply)
 
@@ -360,7 +379,9 @@ class App:
                 else:
                     (application, config), _ = self.catalog.recommend(self.mesh, nozzle, material, mode)
                 if mode in edits:
-                    config.update(self.parse_fields(config, edits[mode]))
+                    defaults = [str(config["layer_height"]), str(config["sparse_infill_density"]).rstrip("%"), ""]
+                    fields = [v if v is not None else default for v, default in zip(edits[mode], defaults)]
+                    config.update(self.parse_fields(config, fields))
                 configs[mode] = config
             self.adapter.export(path, self.mesh, self.source.stem,
                                 (application, configs["Estándar"]), {}, comparison=configs)
@@ -460,7 +481,7 @@ class App:
             edits = data.get("mode_edits", {})
             if (mode not in MODES or not isinstance(edits, dict)
                     or any(k not in MODES or not isinstance(v, list) or len(v) != 3
-                           or not all(isinstance(s, str) for s in v) for k, v in edits.items())):
+                           or not all(s is None or isinstance(s, str) for s in v) for k, v in edits.items())):
                 raise ValueError("Ajustes de modo inválidos.")
             mesh = load_mesh(data["source"])
             mesh, orientation = place_flat(mesh) if data.get("flat") else (mesh, "")
