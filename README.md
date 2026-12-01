@@ -6,11 +6,24 @@ Aplicación ligera para Windows. Al cargar un STL, examina sus caras y sus dimen
 
 1. Extrae el ZIP en una carpeta nueva. Ejecuta `iniciar.cmd` con Python 3.12 para Windows, Tcl/Tk, el lanzador `py` y Creality Print 7.2 o 7.3 instalados.
 2. Elige la **boquilla montada** y el **filamento de la bobina**. El programa recuerda la combinación. Si cambias de bobina o boquilla, actualiza esa selección.
-3. Pulsa **Importar STL o 3MF**. El programa comprueba si la pieza cabe, calcula la configuración en segundo plano y muestra el motivo de la elección. Conserva la orientación del archivo.
-4. Los campos **Altura de capa (mm)** y **Relleno (%)** muestran la propuesta en la pantalla principal. Puedes escribir tus propios valores antes de exportar.
+3. Pulsa **Importar STL o 3MF**. El programa comprueba si la pieza cabe, calcula la configuración en segundo plano y muestra el motivo de la elección. En STL con forma de placa y una cara lateral plana de apoyo amplio, la coloca sobre esa cara. El panel de análisis indica el cambio.
+4. Elige **Pruebas**, **Estándar**, **Mecánica** o **Visual**. Los campos **Altura de capa (mm)** y **Relleno (%)** muestran la propuesta en la pantalla principal. Puedes escribir tus propios valores antes de exportar.
 5. Pulsa **Abrir en Creality Print**, elige un nombre para el 3MF y revisa la vista previa del laminado. También puedes pulsar **Guardar 3MF preparado** para abrirlo después.
 
 El material aporta sus temperaturas y refrigeración. La pieza determina qué proceso de capa se usa y si hay superficies descendentes que aconsejan activar los soportes del laminador. Esta estimación depende de la orientación y del sentido de las caras del STL. Si no se encuentra la instalación, usa **Proyecto → Localizar Creality Print**. Para perfiles personalizados sigue disponible **Proyecto → Usar plantilla personal**.
+
+## Comparar en la impresora
+
+Pulsa **Comparar 4 modos en una cama** para guardar un 3MF con cuatro objetos identificados por su nombre. La fila delantera contiene Pruebas a la izquierda y Estándar a la derecha. Detrás quedan Mecánica a la izquierda y Visual a la derecha. La aplicación comprueba el espacio de la cuadrícula antes de exportar. La placa usa el mismo filamento, boquilla y primera capa para todos. El proyecto conserva por objeto los ajustes de capas, relleno, paredes, soportes y velocidad incluidos por el exportador.
+
+| Modo | Configuración inicial |
+|---|---|
+| Pruebas | Proceso con la capa más gruesa disponible, 10 % de relleno y dos capas de tapa por cara para acortar el laminado de piezas delgadas. |
+| Estándar | Proceso normal de la boquilla y 35 % de relleno. |
+| Mecánica | Proceso normal, al menos cuatro paredes y 45 % de relleno. La dirección del esfuerzo y la resistencia alcanzada requieren datos de uso y ensayo. |
+| Visual | Selección de capa según las caras inclinadas y la altura de la pieza. Usa el relleno del proceso elegido. |
+
+Los cambios manuales de altura, relleno y compensación se guardan por modo dentro del proyecto. Con una plantilla personal se parte de su altura de capa en todos los modos. Puedes modificarla por separado. Con los perfiles instalados el programa puede elegir entre las distintas alturas de capa disponibles para la boquilla.
 
 **Guardar proyecto** crea un archivo `.k1c.json` con las rutas del modelo y de la plantilla y los valores del formulario. Conserva los archivos referenciados en sus rutas para reabrir el proyecto. Los 3MF de salida son archivos independientes. Para volver a un ajuste anterior, abre su proyecto guardado o vuelve a seleccionar la plantilla original.
 

@@ -8,6 +8,23 @@ import re
 from .project import rectangle
 
 
+MODES = ("Pruebas", "Estándar", "Mecánica", "Visual")
+
+
+def apply_mode(config, mode):
+    if mode not in MODES:
+        raise ValueError("Modo de laminado desconocido.")
+    if mode == "Pruebas":
+        config.update(sparse_infill_density="10%", top_shell_layers="2", bottom_shell_layers="2",
+                      top_shell_thickness="0", bottom_shell_thickness="0")
+    elif mode == "Estándar":
+        config["sparse_infill_density"] = "35%"
+    elif mode == "Mecánica":
+        config["sparse_infill_density"] = "45%"
+        config["wall_loops"] = str(max(4, int(config.get("wall_loops", 2))))
+    return config
+
+
 class Catalog:
     def __init__(self, directory, version):
         self.directory = Path(directory) / "Creality"
@@ -45,7 +62,7 @@ class Catalog:
             result.update(data)
         return result
 
-    def recommend(self, mesh, nozzle, material):
+    def recommend(self, mesh, nozzle, material, mode="Visual"):
         machine = self.nozzles[nozzle]
         suffix = " @" + machine
         filament = material + suffix
@@ -77,7 +94,18 @@ class Catalog:
             volume += sum((x-y)*n for x, y, n in zip(a, low, (nx, ny, nz)))
             if max(a[2], b[2], c[2]) > low[2]+1e-6:
                 downward.append(vertical)
-        if sloped_area > area * .01:
+        if mode == "Pruebas":
+            process = max(presets, key=lambda p: float(p["layer_height"]))
+            reason = "Para la prueba rápida se elige el proceso con la capa más gruesa disponible y un relleno del 10 %. Se reducen las tapas a dos capas por cara."
+        elif mode in ("Estándar", "Mecánica"):
+            default_name = printer.get("default_print_profile")
+            process = next((p for p in presets if p["name"] == default_name), None)
+            if process is None:
+                process = min(presets, key=lambda p: abs(float(p["layer_height"])-float(nozzle)/2))
+            reason = ("Proceso normal de la boquilla y 35 % de relleno para uso funcional."
+                      if mode == "Estándar" else
+                      "Se refuerza el contorno con al menos cuatro paredes y se propone 45 % de relleno.")
+        elif sloped_area > area * .01:
             process = min(presets, key=lambda p: float(p["layer_height"]))
             reason = "Hay superficies inclinadas. Se usa el proceso de capa más fina disponible para reducir el escalonado."
         else:
@@ -106,6 +134,9 @@ class Catalog:
                 config[key] = value
             elif fmt == "percent" and isinstance(value, str) and value and not value.endswith("%"):
                 config[key] = value + "%"
+        curve = config.get("small_area_infill_flow_compensation_model")
+        if isinstance(curve, list):
+            config["small_area_infill_flow_compensation_model"] = [s.removeprefix(r"\n") for s in curve]
         config.update({"name": "project_settings", "from": "project", "version": self.version})
         config.update(printer_settings_id=machine, print_settings_id=process["name"],
                       filament_settings_id=[filament])
@@ -118,4 +149,4 @@ class Catalog:
                 config["enable_support"] = "1"
                 config["support_type"] = "normal(auto)"
                 reason += " La orientación presenta posibles voladizos. Se activan los soportes automáticos para que el laminador determine su ubicación."
-        return ("Creality_Print V" + self.version, config), reason
+        return ("Creality_Print V" + self.version, apply_mode(config, mode)), reason

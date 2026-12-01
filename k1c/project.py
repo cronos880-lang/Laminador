@@ -14,6 +14,14 @@ MODEL = "3D/3dmodel.model"
 SETTINGS = "Metadata/project_settings.config"
 OBJECTS = "Metadata/model_settings.config"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+# Creality PrintObjectConfig and PrintRegionConfig fields serialized inside <object>.
+OBJECT_OPTIONS = (
+    "layer_height", "wall_loops", "sparse_infill_density", "sparse_infill_pattern",
+    "top_shell_layers", "bottom_shell_layers", "top_shell_thickness", "bottom_shell_thickness",
+    "support_line_width", "enable_support", "support_type", "support_threshold_angle",
+    "outer_wall_speed", "inner_wall_speed", "sparse_infill_speed", "top_surface_speed",
+    "bridge_flow", "ironing_flow", "xy_hole_compensation",
+)
 TYPE_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 
 
@@ -64,7 +72,8 @@ class CrealityAdapter:
         rectangle(config)
         return application, config
 
-    def export(self, path, mesh, name, profile, changes):
+    def export(self, path, mesh, name, profile, changes, *, comparison=None):
+        """For a comparison the global process is Standard and each object has its own overrides."""
         application, original = profile
         config = {**original, **changes}
         xs, ys, height = rectangle(config)
@@ -86,24 +95,49 @@ class CrealityAdapter:
         triangles = ET.SubElement(model_mesh, "triangles")
         for a, b, c in mesh.faces:
             ET.SubElement(triangles, "triangle", v1=str(a), v2=str(b), v3=str(c))
-        assembly = ET.SubElement(resources, "object", id="2", type="model")
-        ET.SubElement(ET.SubElement(assembly, "components"), "component", objectid="1")
         build = ET.SubElement(root, "build")
-        placement = "1 0 0 0 1 0 0 0 1 " + " ".join(format(n, ".12g") for n in offset)
-        ET.SubElement(build, "item", objectid="2", transform=placement, printable="1")
-
         settings = ET.Element("config")
-        obj = ET.SubElement(settings, "object", id="2")
-        ET.SubElement(obj, "metadata", key="name", value=name)
-        ET.SubElement(obj, "metadata", key="extruder", value="1")
-        part = ET.SubElement(obj, "part", id="1", subtype="normal_part")
-        ET.SubElement(part, "metadata", key="name", value=name)
-        ET.SubElement(part, "metadata", key="matrix", value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1")
-        plate = ET.SubElement(settings, "plate")
+        plate = ET.Element("plate")
         ET.SubElement(plate, "metadata", key="plater_id", value="1")
-        instance = ET.SubElement(plate, "model_instance")
-        for key, value in (("object_id", "2"), ("instance_id", "0"), ("identify_id", "1")):
-            ET.SubElement(instance, "metadata", key=key, value=value)
+        positions = [(0, 0)]
+        objects = [(name, config)]
+        if comparison is not None:
+            from .automatic import MODES
+
+            if set(comparison) != set(MODES):
+                raise ValueError("Se necesitan los cuatro modos para comparar.")
+            objects = [(mode, comparison[mode]) for mode in MODES]
+            # Reserve space for brim around each part, between copies and at bed edges.
+            margin = max(6., max(float(c.get("brim_width", 0)) + 3 for _, c in objects))
+            dx, dy = dimensions[0]/2 + margin, dimensions[1]/2 + margin
+            if 4*dx > xs[1]-xs[0] or 4*dy > ys[1]-ys[0]:
+                raise ValueError("Las cuatro copias con margen no caben en una cuadrícula de 2 × 2.")
+            positions = [(-dx, -dy), (dx, -dy), (-dx, dy), (dx, dy)]
+            config["print_sequence"] = "by layer"
+        for index, ((label, values), (dx, dy)) in enumerate(zip(objects, positions)):
+            object_id = str(index+2)
+            assembly = ET.SubElement(resources, "object", id=object_id, type="model", name=label)
+            ET.SubElement(ET.SubElement(assembly, "components"), "component", objectid="1")
+            placement = (offset[0]+dx, offset[1]+dy, offset[2])
+            transform = "1 0 0 0 1 0 0 0 1 " + " ".join(format(n, ".12g") for n in placement)
+            ET.SubElement(build, "item", objectid=object_id, transform=transform, printable="1")
+
+            obj = ET.SubElement(settings, "object", id=object_id)
+            ET.SubElement(obj, "metadata", key="name", value=label)
+            ET.SubElement(obj, "metadata", key="extruder", value="1")
+            for key in OBJECT_OPTIONS:
+                if key in values:
+                    value = values[key]
+                    if isinstance(value, list):
+                        value = ",".join(value)
+                    ET.SubElement(obj, "metadata", key=key, value=str(value))
+            part = ET.SubElement(obj, "part", id="1", subtype="normal_part")
+            ET.SubElement(part, "metadata", key="name", value=label)
+            ET.SubElement(part, "metadata", key="matrix", value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1")
+            instance = ET.SubElement(plate, "model_instance")
+            for key, value in (("object_id", object_id), ("instance_id", "0"), ("identify_id", str(index+1))):
+                ET.SubElement(instance, "metadata", key=key, value=value)
+        settings.append(plate)
         ET.SubElement(settings, "assemble")
 
         creality = ET.Element("config")

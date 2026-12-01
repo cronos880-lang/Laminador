@@ -191,3 +191,34 @@ def load_mesh(path):
     if extension == ".3mf":
         return three_mf(Path(path))
     raise ValueError("Elige un archivo STL o 3MF.")
+
+
+def place_flat(mesh):
+    """Rotate a plate-like part only if a broad planar side gives better contact."""
+    low, high = mesh.bounds()
+    sizes = [b-a for a, b in zip(low, high)]
+    axis = sizes.index(min(sizes))
+    spans = sorted(sizes)
+    if axis == 2 or not (0 < spans[0] <= spans[1]/4):
+        return mesh, ""
+    contact = {}
+    tolerance = max(sizes) * 1e-6
+    for direction, side in ((axis, 0), (axis, 1), (2, 0)):
+        level = (low, high)[side][direction]
+        i, j = (direction+1) % 3, (direction+2) % 3
+        area = 0.
+        for face in mesh.faces:
+            a, b, c = (mesh.vertices[n] for n in face)
+            if max(abs(p[direction]-level) for p in (a, b, c)) <= tolerance:
+                area += abs((b[i]-a[i])*(c[j]-a[j]) - (c[i]-a[i])*(b[j]-a[j]))/2
+        contact[direction, side] = area
+    side = max((0, 1), key=lambda s: contact[axis, s])
+    area = contact[axis, side]
+    if area < spans[1]*spans[2]*.25 or area <= 2*contact[2, 0]:
+        return mesh, ""
+    sign = 1 if side == 0 else -1
+    if axis == 1:
+        vertices = [(x, -sign*z, sign*y) for x, y, z in mesh.vertices]
+    else:
+        vertices = [(-sign*z, y, sign*x) for x, y, z in mesh.vertices]
+    return Mesh(vertices, mesh.faces), f"Pieza plana tumbada. Contacto plano estimado: {area:.0f} mm²."

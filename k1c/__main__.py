@@ -8,8 +8,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .automatic import Catalog
-from .mesh import load_mesh
+from .automatic import Catalog, MODES, apply_mode
+from .mesh import load_mesh, place_flat
 from .project import CrealityAdapter, installations, open_in_creality, output_file, rectangle
 from .viewer import Viewer
 
@@ -27,6 +27,11 @@ class App:
         self.mesh = self.source = self.template = self.profile = self.exported = None
         self.executable = self.catalog = None
         self.nozzle, self.material = tk.StringVar(), tk.StringVar()
+        self.mode = tk.StringVar(value="Estándar")
+        self.active_mode = "Estándar"
+        self.mode_edits = {}
+        self.orientation = ""
+        self.template_base = None
         self.preferences = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "state") / "K1CPrintOptimizer" / "seleccion.json"
         self.status = tk.StringVar(value="Listo")
         self.engine = tk.StringVar(value="Buscando Creality Print…")
@@ -49,6 +54,10 @@ class App:
             else:
                 self.material_box = combo
                 combo.bind("<<ComboboxSelected>>", self.select_material)
+        ttk.Label(left, text="Modo de laminado").pack(anchor="w", pady=(8, 2))
+        self.mode_box = ttk.Combobox(left, textvariable=self.mode, values=MODES, state="readonly")
+        self.mode_box.pack(fill="x")
+        self.mode_box.bind("<<ComboboxSelected>>", self.select_mode)
         ttk.Label(left, textvariable=self.profile_label, wraplength=230).pack(fill="x", pady=12)
         self.print_fields = []
         for label, variable in (("Altura de capa (mm)", self.layer), ("Relleno (%)", self.infill)):
@@ -79,7 +88,7 @@ class App:
         footer = ttk.Frame(root, padding=12)
         footer.grid(row=1, column=0, columnspan=3, sticky="ew")
         for label, command in (
-            ("Guardar 3MF preparado", self.export), ("Abrir en Creality Print", self.open_result),
+            ("Guardar 3MF preparado", self.export), ("Comparar 4 modos en una cama", self.compare), ("Abrir en Creality Print", self.open_result),
         ):
             ttk.Button(footer, text=label, command=command).pack(side="left", padx=4)
         ttk.Button(footer, text="Salir", command=root.destroy).pack(side="right", padx=4)
@@ -98,6 +107,7 @@ class App:
         if self.busy:
             return
         self.busy = True
+        self.mode_box.configure(state="disabled")
         self.nozzle_box.configure(state="disabled")
         self.material_box.configure(state="disabled")
         for entry in self.print_fields:
@@ -110,6 +120,7 @@ class App:
                 self.root.after(70, poll)
                 return
             self.busy = False
+            self.mode_box.configure(state="readonly")
             self.nozzle_box.configure(state="readonly")
             self.material_box.configure(state="readonly")
             try:
@@ -180,7 +191,30 @@ class App:
             return
         self.engine.set("Faltan los perfiles instalados de Creality Print 7.2/7.3. Usa Proyecto → Localizar Creality Print o carga una plantilla personal.")
 
+    def select_mode(self, event=None):
+        if self.profile:
+            self.mode_edits[self.active_mode] = self.field_values()
+        self.active_mode = self.mode.get()
+        self.exported = None
+        if self.template:
+            self.set_profile(self.template, self.template_base)
+            self.restore_fields()
+        else:
+            self.profile = None
+            self.prepare()
+
+    def field_values(self):
+        return [self.layer.get(), self.infill.get(), self.holes.get()]
+
+    def restore_fields(self):
+        if self.active_mode in self.mode_edits:
+            layer, infill, holes = self.mode_edits[self.active_mode]
+            self.layer.set(layer)
+            self.infill.set(infill)
+            self.holes.set(holes)
+
     def select_nozzle(self, event=None):
+        self.mode_edits.clear()
         self.material_box.configure(values=self.catalog.materials(self.nozzle.get()))
         self.material.set("")
         self.profile = self.template = self.exported = self.viewer.bed = None
@@ -189,6 +223,7 @@ class App:
         self.profile_label.set("Elige el filamento de la bobina.")
 
     def select_material(self, event=None):
+        self.mode_edits.clear()
         self.profile = self.exported = self.template = None
         try:
             self.preferences.parent.mkdir(parents=True, exist_ok=True)
@@ -202,22 +237,29 @@ class App:
         if self.busy or not self.mesh or not self.catalog or not self.material.get():
             return
         mesh = self.mesh
-        nozzle, material = self.nozzle.get(), self.material.get()
+        nozzle, material, mode = self.nozzle.get(), self.material.get(), self.mode.get()
         def apply(result):
             profile, reason = result
             self.set_profile(None, profile)
+            self.restore_fields()
             self.analyze()
             self.analysis.set(self.analysis.get() + "\n\n" + reason)
         self.background("Preparando los ajustes de la pieza…",
-                        lambda: self.catalog.recommend(mesh, nozzle, material), apply)
+                        lambda: self.catalog.recommend(mesh, nozzle, material, mode), apply)
 
     def import_mesh(self):
         if self.busy:
             return
         path = filedialog.askopenfilename(filetypes=[("Modelos STL y 3MF", ("*.stl", "*.3mf"))])
         if path:
-            self.background("Validando geometría…", lambda: load_mesh(path),
-                            lambda mesh: self.set_mesh(path, mesh))
+            def read():
+                mesh = load_mesh(path)
+                return place_flat(mesh) if Path(path).suffix.lower() == ".stl" else (mesh, "")
+            def apply(result):
+                mesh, self.orientation = result
+                self.mode_edits.clear()
+                self.set_mesh(path, mesh)
+            self.background("Validando geometría…", read, apply)
 
     def set_mesh(self, path, mesh, prepare=True):
         self.source, self.mesh, self.exported = Path(path), mesh, None
@@ -234,10 +276,15 @@ class App:
         path = filedialog.askopenfilename(title="Proyecto guardado en Creality Print",
                                           filetypes=[("Proyecto 3MF", "*.3mf")])
         if path:
+            self.mode_edits.clear()
             self.background("Leyendo perfiles…", lambda: self.adapter.read_profile(path),
                             lambda profile: self.set_profile(path, profile))
 
     def set_profile(self, path, profile):
+        if path:
+            self.template_base = profile
+            app_name, base = profile
+            profile = (app_name, apply_mode(dict(base), self.mode.get()))
         application, config = profile
         xs, ys, _ = rectangle(config)
         self.template, self.profile = Path(path) if path else None, profile
@@ -252,7 +299,8 @@ class App:
         self.profile_label.set(
             f"Creality K1C · {config['nozzle_diameter'][0]} mm\n"
             f"{config['filament_type'][0]} · {config['filament_settings_id'][0]}\n"
-            f"Proceso: {config.get('print_settings_id', 'plantilla personal')}"
+            f"{config.get('wall_loops', '—')} paredes · "
+            f"Soportes {'activados' if config.get('enable_support') == '1' else 'desactivados'}"
         )
 
     def analyze(self):
@@ -262,29 +310,69 @@ class App:
         size = " × ".join(f"{b-a:.2f}" for a, b in zip(lo, hi))
         self.analysis.set(f"{self.source.name}\n\nDimensiones XYZ\n{size} mm\n\n"
                           f"{len(self.mesh.faces):,} triángulos\n\n"
-                          "Al exportar, la pieza se centra en la base y se conserva su orientación.")
+                          + (self.orientation or "Se conserva la orientación original."))
 
     def changes(self):
+        return self.parse_fields(self.profile[1], self.field_values())
+
+    @staticmethod
+    def parse_fields(config, fields):
+        layer_text, infill_text, holes = fields
         try:
-            layer = float(self.layer.get().replace(",", "."))
-            infill = float(self.infill.get().replace(",", "."))
+            layer = float(layer_text.replace(",", "."))
+            infill = float(infill_text.replace(",", "."))
         except ValueError:
             raise ValueError("Introduce un número en la altura de capa y en el relleno.") from None
-        config = self.profile[1]
         nozzle = float(config["nozzle_diameter"][0])
         if not 0 < layer <= nozzle:
             raise ValueError(f"La altura de capa debe ser mayor que cero y como máximo {nozzle:g} mm.")
         if not 0 <= infill <= 100:
             raise ValueError("El relleno debe estar entre 0 y 100 %.")
         changes = {"layer_height": f"{layer:g}", "sparse_infill_density": f"{infill:g}%"}
-        if self.holes.get().strip():
+        if holes.strip():
             from math import isfinite
 
-            compensation = float(self.holes.get().replace(",", "."))
+            compensation = float(holes.replace(",", "."))
             if not isfinite(compensation):
                 raise ValueError("La compensación dimensional debe ser un número finito.")
             changes["xy_hole_compensation"] = f"{compensation:g}"
         return changes
+
+    def compare(self):
+        if self.busy:
+            return
+        if not self.mesh or not self.profile:
+            messagebox.showinfo("Comparativa", "Importa la pieza y selecciona la boquilla y el material.")
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".3mf",
+                                           initialfile=self.source.stem + "-cuatro-modos.3mf",
+                                           filetypes=[("Comparativa 3MF", "*.3mf")])
+        if not path:
+            return
+        nozzle, material = self.nozzle.get(), self.material.get()
+        edits = {**self.mode_edits, self.mode.get(): self.field_values()}
+        def generate():
+            configs = {}
+            for mode in MODES:
+                if self.template:
+                    application, base = self.template_base
+                    config = apply_mode(dict(base), mode)
+                else:
+                    (application, config), _ = self.catalog.recommend(self.mesh, nozzle, material, mode)
+                if mode in edits:
+                    config.update(self.parse_fields(config, edits[mode]))
+                configs[mode] = config
+            self.adapter.export(path, self.mesh, self.source.stem,
+                                (application, configs["Estándar"]), {}, comparison=configs)
+
+        def ready(_):
+            self.status.set(f"Comparativa guardada en {path}")
+            if messagebox.askyesno("Comparativa guardada", "¿Abrir las cuatro piezas en Creality Print?"):
+                if self.executable:
+                    open_in_creality(self.executable, path)
+                else:
+                    messagebox.showinfo("Comparativa", f"Abre este archivo en Creality Print:\n{path}")
+        self.background("Preparando cuatro objetos con sus ajustes…", generate, ready)
 
     def export(self, open_after=False):
         if self.busy:
@@ -341,7 +429,8 @@ class App:
                                            filetypes=[("Proyecto K1C", "*.k1c.json")])
         if not path:
             return
-        data = {"schema": 1, "source": str(self.source),
+        data = {"schema": 1, "mode": self.mode.get(), "flat": bool(self.orientation),
+                "mode_edits": {**self.mode_edits, self.mode.get(): self.field_values()}, "source": str(self.source),
                 "nozzle": self.nozzle.get(), "material": self.material.get(),
                 "template": str(self.template) if self.template else None,
                 "layer": self.layer.get(), "infill": self.infill.get(), "holes": self.holes.get()}
@@ -367,16 +456,26 @@ class App:
             if data["schema"] != 1 or not all(isinstance(data[key], str)
                                              for key in ("source", "layer", "infill", "holes")):
                 raise ValueError("Formato de proyecto incompatible.")
+            mode = data.get("mode", "Visual")
+            edits = data.get("mode_edits", {})
+            if (mode not in MODES or not isinstance(edits, dict)
+                    or any(k not in MODES or not isinstance(v, list) or len(v) != 3
+                           or not all(isinstance(s, str) for s in v) for k, v in edits.items())):
+                raise ValueError("Ajustes de modo inválidos.")
             mesh = load_mesh(data["source"])
+            mesh, orientation = place_flat(mesh) if data.get("flat") else (mesh, "")
             profile = self.adapter.read_profile(data["template"]) if data["template"] else None
             if not profile and data.get("material"):
                 if not self.catalog:
                     raise ValueError("Localiza Creality Print para recuperar los perfiles de este proyecto.")
-                profile, _ = self.catalog.recommend(mesh, data["nozzle"], data["material"])
-            return data, mesh, profile
+                profile, _ = self.catalog.recommend(mesh, data["nozzle"], data["material"], mode)
+            return data, mesh, profile, orientation
 
         def apply(result):
-            data, mesh, profile = result
+            data, mesh, profile, self.orientation = result
+            self.active_mode = data.get("mode", "Visual")
+            self.mode.set(self.active_mode)
+            self.mode_edits = data.get("mode_edits", {})
             self.nozzle.set(data.get("nozzle", ""))
             self.material.set(data.get("material", ""))
             if self.catalog and self.nozzle.get() in self.catalog.nozzles:
