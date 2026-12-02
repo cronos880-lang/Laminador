@@ -55,7 +55,10 @@ def stl(path):
             raise ValueError("El STL contiene demasiados triángulos.")
         rows = (values[3:12] for values in struct.iter_unpack("<12fH", data[84:]))
     else:
-        source = data.decode("ascii").strip()
+        try:
+            source = data.decode("ascii").strip()
+        except UnicodeDecodeError:
+            raise ValueError("El STL está dañado: no es un STL binario completo ni un STL de texto.") from None
         match = re.fullmatch(r"solid[^\r\n]*[\r\n]+(.*)\bendsolid[^\r\n]*", source, re.S)
         if not match:
             raise ValueError("El STL no tiene una estructura válida.")

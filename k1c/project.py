@@ -21,6 +21,8 @@ OBJECT_OPTIONS = (
     "support_line_width", "enable_support", "support_type", "support_threshold_angle",
     "outer_wall_speed", "inner_wall_speed", "sparse_infill_speed", "top_surface_speed",
     "bridge_flow", "ironing_flow", "xy_hole_compensation",
+    "ironing_type", "ironing_spacing", "ironing_speed", "seam_position", "wall_sequence",
+    "outer_wall_acceleration", "top_surface_pattern",
 )
 TYPE_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 
@@ -197,6 +199,77 @@ def installations():
             for exe in (Path(folder) / "Creality").glob("Creality Print*/CrealityPrint.exe"):
                 found.setdefault(exe, f"carpeta {exe.parent.name}; versión exacta no confirmada")
     return sorted(found.items(), key=lambda entry: (not entry[1].startswith("7."), str(entry[0])), )
+
+
+def own_profiles():
+    """Folder where profiles imported by hand are kept (same layout as a Creality user folder)."""
+    base = os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "state"
+    return Path(base) / "K1CPrintOptimizer" / "perfiles"
+
+
+def user_preset_dirs(version):
+    """Creality user folders, %APPDATA%\\Creality\\Creality Print\\<7.0|7.3>\\user\\<id>.
+
+    7.2 keeps its data in the 7.0 folder and 7.3 in 7.3. The folder of the running
+    version goes first so its presets win over older copies with the same name.
+    """
+    folders = [own_profiles()]
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        root = Path(appdata) / "Creality" / "Creality Print"
+        preferred = "7.0" if version.startswith("7.2") else version[:3]
+        versions = sorted((d for d in root.glob("*") if d.is_dir()),
+                          key=lambda d: (d.name != preferred, d.name), reverse=False)
+        for folder in versions:
+            folders.extend(sorted(d for d in (folder / "user").glob("*") if d.is_dir()))
+    return folders
+
+
+def profile_kind(data):
+    """machine, filament or process; older exports may omit "type"."""
+    if not isinstance(data, dict):
+        return None
+    if data.get("type") in ("machine", "filament", "process"):
+        return data["type"]
+    if "type" in data:
+        return None
+    for kind, key in (("filament", "filament_type"), ("filament", "nozzle_temperature"),
+                      ("machine", "printable_area"), ("process", "wall_loops")):
+        if key in data:
+            return kind
+    return None
+
+
+def import_profiles(path):
+    """Copy Creality preset JSON files (single file or exported ZIP) to own_profiles()."""
+    path = Path(path)
+    items = []
+    if path.suffix.lower() == ".zip":
+        with ZipFile(path) as archive:
+            for entry in archive.infolist():
+                if entry.filename.lower().endswith(".json") and entry.file_size < 4 * 1024 * 1024:
+                    items.append(archive.read(entry))
+    else:
+        if path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError("El perfil supera 4 MiB.")
+        items.append(path.read_bytes())
+    saved = []
+    for raw in items:
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+        except ValueError:
+            continue
+        kind = profile_kind(data)
+        if kind not in ("machine", "filament", "process") or not data.get("name"):
+            continue
+        name = re.sub(r'[<>:"/\\|?*]', "_", str(data["name"]))
+        target = own_profiles() / kind / (name + ".json")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        saved.append((kind, data["name"]))
+    if not saved:
+        raise ValueError("No se encontraron perfiles de Creality Print (JSON con «type» y «name»).")
+    return saved
 
 
 def open_in_creality(executable, path):

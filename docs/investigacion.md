@@ -26,3 +26,15 @@ Para cerrar la V0.1, ejecutar el flujo del README con un 3MF guardado en cada l�
 El flujo principal lee el índice local Creality.json y resuelve las herencias de máquina, proceso y filamento. El adaptador selecciona el proceso más fino cuando las caras inclinadas representan más del 1 % del área. En cuerpos predominantemente ortogonales calcula el error de redondeo de la altura total para cada altura de capa disponible, considerando la primera capa. Estas reglas priorizan el acabado y no predicen tolerancias físicas. La detección aproximada de voladizos utiliza el ángulo del proceso y la orientación de las normales. El laminador determina los soportes finales.
 
 Los formatos escalares y vectoriales registrados en k1c/formats.json proceden de los tipos públicos de ajustes de las versiones 7.2.1 y 7.3.0. Las temperaturas, velocidades y demás valores se leen en la instalación del usuario. [Referencia de tipos](https://github.com/sairaph/creality-slicer-mcp/tree/c06500c8126ed4ed367f090cd662dff6cbb34523/internal/catalog/data)
+
+
+## Perfiles de usuario y ajustes por tipo de pieza (diciembre 2026)
+
+Comprobado en el código de la etiqueta v7.3.3 de Creality Print:
+
+- La carpeta de datos es `%APPDATA%\Creality\Creality Print\<versión de datos>` (`SLIC3R_APP_KEY` = Creality; 7.2 usa `7.0` y 7.3 usa `7.3`). Los perfiles de usuario están en `user/<id>/{machine,filament,process}/*.json`, más una subcarpeta opcional `base` con perfiles raíz propios. Cada JSON guarda `name`, `inherits` (perfil de fábrica) y solo los valores cambiados (`PresetCollection::load_presets` en `Preset.cpp`).
+- Al abrir un proyecto, `PresetBundle::load_config_file_config` usa `printer_settings_id`, `filament_settings_id`, `inherits_group` (proceso, filamentos, impresora) y `different_settings_to_system` para enlazar los ajustes con perfiles existentes. El exportador rellena los cuatro.
+- Valores admitidos (`PrintConfig.cpp`): `ironing_type` = no ironing/top/topmost/solid; `sparse_infill_pattern` incluye grid, cubic, gyroid, 3dhoneycomb, honeycomb, triangles, crosshatch, zig-zag, concentric, lightning; `seam_position` = nearest/aligned/aligned_back/back/random; `wall_sequence` = inner wall/outer wall… `outer_wall_speed`, `outer_wall_acceleration` y `top_surface_speed` son listas en 7.3.
+- Todas las claves que cambia un tipo de pieza pertenecen a `PrintObjectConfig` o `PrintRegionConfig`, así que la comparativa puede fijarlas por objeto.
+
+Pendiente de comprobar en la impresora: que Creality Print muestre tu perfil ★ seleccionado al abrir el 3MF y que el laminado use alisado, velocidades y paredes de cada tipo.
