@@ -204,11 +204,6 @@ class App:
             if not catalog.nozzles:
                 continue
             self.executable, self.catalog, self.installation = exe, catalog, (exe, version)
-            mine = len(catalog.user["filament"])
-            self.engine.set(f"Creality Print · {version}\n"
-                            + (f"{mine} perfiles de material tuyos encontrados." if mine else
-                               "No se encontraron perfiles de material tuyos. Usa Proyecto → "
-                               "Importar perfiles de Creality si los tienes en otro sitio."))
             self.boxes["nozzle"].configure(values=sorted(catalog.nozzles))
             saved = self.saved_selection()
             nozzle = saved.get("nozzle", "0.4")
@@ -259,6 +254,16 @@ class App:
             return
         self.labels["material"] = self.catalog.materials(self.nozzle.get())
         materials = list(self.labels["material"])
+        mine = sum(label.startswith(USER_MARK) for label in materials)
+        hidden = self.catalog.hidden(self.nozzle.get())
+        report = [f"Creality Print · {self.installation[1]}",
+                  f"{mine} materiales tuyos disponibles con la boquilla {self.nozzle.get()} mm."]
+        if hidden:
+            report.append("No disponibles: " + "; ".join(f"{n} ({why})" for n, why in hidden.items()))
+            logging.info("Materiales ocultos: %s", hidden)
+        if not self.catalog.user["filament"]:
+            report.append("No se encontraron perfiles tuyos. Usa Proyecto → Importar perfiles de Creality.")
+        self.engine.set("\n".join(report))
         self.boxes["material"].configure(values=materials)
         if self.material.get() not in materials:
             self.material.set("")

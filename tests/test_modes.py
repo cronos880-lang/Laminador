@@ -82,6 +82,7 @@ class Profiles(unittest.TestCase):
         materials = self.catalog.materials("0.4")
         self.assertEqual(list(materials)[0], "★ Mi PLA")
         self.assertNotIn("★ PETG de otra", materials)
+        self.assertEqual(list(self.catalog.hidden("0.4")), ["PETG de otra"])
         self.assertEqual(self.catalog.printers("0.4"), [MACHINE, "Mi K1C"])
         for mode in MODES:
             (_, config), notes = self.catalog.recommend(box(), "0.4", "★ Mi PLA", mode, "Mi K1C")

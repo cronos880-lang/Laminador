@@ -331,12 +331,26 @@ class Catalog:
             return False
         return True
 
+    def hidden(self, nozzle):
+        """The user's materials not offered for this nozzle, with the reason."""
+        printers = self.printers(nozzle)
+        result = {}
+        for name in sorted(self.user["filament"], key=str.lower):
+            try:
+                self.resolve("filament", name)
+            except ValueError as error:
+                result[name] = str(error)
+                continue
+            if not self.compatible(name, printers):
+                result[name] = "es de otra impresora o boquilla"
+        return result
+
     def materials(self, nozzle):
         """Map display label -> preset name. The user's own materials come first."""
         machine = self.nozzles[nozzle]
-        printers = self.printers(nozzle)
+        hidden = self.hidden(nozzle)
         mine = {USER_MARK + name: name for name in sorted(self.user["filament"], key=str.lower)
-                if self.compatible(name, printers)}
+                if name not in hidden}
         suffix = " @" + machine
         factory = {name.removesuffix(suffix): name for name in sorted(self.files["filament"])
                    if name.endswith(suffix)}
