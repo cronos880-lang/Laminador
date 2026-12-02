@@ -5,7 +5,7 @@ import unittest
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from k1c.automatic import MODES, Catalog, Shape, template_profile
+from k1c.automatic import COMPARE_MODES, MODES, Catalog, Shape, stand_up, template_profile
 from k1c.mesh import Mesh, place_flat
 from k1c.project import SETTINGS, CrealityAdapter, MODEL, OBJECTS, import_profiles
 
@@ -103,10 +103,14 @@ class Profiles(unittest.TestCase):
         self.assertEqual(result["Estándar"]["layer_height"], "0.2")
         self.assertEqual(result["Estándar"]["sparse_infill_pattern"], "cubic")
         strong = result["Mecánica"]
-        self.assertEqual((strong["wall_loops"], strong["sparse_infill_pattern"]), ("6", "gyroid"))
+        self.assertEqual((strong["wall_loops"], strong["sparse_infill_pattern"]), ("6", "cubic"))
+        self.assertEqual(strong["wall_sequence"], "inner-outer-inner wall")
         self.assertEqual((strong["top_shell_layers"], strong["bottom_shell_layers"]), ("6", "5"))
         visual = result["Visual"]
         self.assertEqual(visual["ironing_type"], "top")
+        self.assertEqual(visual["wall_generator"], "classic")
+        self.assertEqual(visual["wall_sequence"], "inner-outer-inner wall")
+        self.assertEqual(visual["infill_wall_overlap"], "15%")
         self.assertEqual(visual["outer_wall_speed"], ["120"])
         self.assertEqual(visual["outer_wall_acceleration"], ["2000"])
         # Flat-sided 10.1 mm block after a 0.2 mm first layer: 0.16 mm layers fit best.
@@ -162,6 +166,73 @@ class Profiles(unittest.TestCase):
                 os.environ["LOCALAPPDATA"] = previous
 
 
+def plate(width=60, depth=40, thin=0.8, thick=3.0, n=30):
+    """Lithophane-like relief plate lying flat: thickness varies across X."""
+    vertices, faces = [], []
+    for side in (0, 1):
+        for j in range(n + 1):
+            for i in range(n + 1):
+                z = 0 if side == 0 else thin + (thick - thin) * (i % 6) / 5
+                vertices.append((width * i / n, depth * j / n, z))
+    m = n + 1
+    for j in range(n):
+        for i in range(n):
+            a = j*m + i
+            faces += [(a, a+m+1, a+1), (a, a+m, a+m+1)]                  # bottom, facing down
+            b = a + m*m
+            faces += [(b, b+1, b+m+1), (b, b+m+1, b+m)]                  # relief, facing up
+    def edge(p, q):  # side wall between bottom edge p-q and the top copies
+        faces.extend(((p, q, q + m*m), (p, q + m*m, p + m*m)))
+    for i in range(n):
+        edge(i + 1, i)                                    # front y=0
+        edge(n*m + i, n*m + i + 1)                        # back
+        edge(i*m, (i + 1)*m)                              # left x=0
+        edge((i + 1)*m + n, i*m + n)                      # right
+    return Mesh(vertices, faces)
+
+
+class Geometry(unittest.TestCase):
+    def test_overhang_decides_wall_order(self):
+        stand = [(8, 8, 0), (12, 8, 0), (12, 12, 0), (8, 12, 0),
+                 (8, 8, 10), (12, 8, 10), (12, 12, 10), (8, 12, 10)]
+        top = [(0, 0, 10), (20, 0, 10), (20, 20, 10), (0, 20, 10),
+               (0, 0, 14), (20, 0, 14), (20, 20, 14), (0, 20, 14)]
+        faces = list(box().faces)
+        mesh = Mesh(stand + top, faces + [tuple(i + 8 for i in f) for f in faces])
+        base = ("Creality_Print V7.3.3", {"nozzle_diameter": ["0.4"], "layer_height": "0.2",
+                                          "wall_loops": "3", "support_threshold_angle": "30"})
+        visual = template_profile(base, "Visual", mesh)[0][1]
+        self.assertEqual(visual["wall_sequence"], "inner wall/outer wall")
+        self.assertEqual(visual["precise_outer_wall"], "1")
+        self.assertEqual(visual["enable_support"], "1")
+
+    def test_thin_features_choose_arachne(self):
+        self.assertLess(Shape(box()).thin_fraction(1.35), .05)
+        fin = Mesh([(x, y, z * 0.04) for x, y, z in box().vertices], box().faces)  # 20x20x0.8 slab
+        self.assertGreater(Shape(fin).thin_fraction(1.35), .5)
+        base = ("Creality_Print V7.3.3", {"nozzle_diameter": ["0.4"], "layer_height": "0.2",
+                                          "wall_loops": "3", "outer_wall_line_width": "0.42"})
+        self.assertEqual(template_profile(base, "Visual", fin)[0][1]["wall_generator"], "arachne")
+
+    def test_lithophane_stands_up_and_is_solid(self):
+        flat = plate()
+        self.assertGreater(Shape(flat).outward * 1, 0)
+        standing, turned = stand_up(flat)
+        self.assertTrue(turned)
+        low, high = standing.bounds()
+        size = [round(b - a, 6) for a, b in zip(low, high)]
+        self.assertEqual(size, [60, 3, 40])
+        self.assertGreater(Shape(standing).outward, 0)  # winding kept: normals still outward
+        base = ("Creality_Print V7.3.3", {"nozzle_diameter": ["0.4"], "layer_height": "0.2",
+                                          "wall_loops": "3", "outer_wall_speed": ["200"],
+                                          "support_threshold_angle": "30"})
+        (_, config), notes = template_profile(base, "Litofanía", standing)
+        self.assertEqual((config["layer_height"], config["sparse_infill_density"]), ("0.12", "100%"))
+        self.assertEqual((config["wall_generator"], config["enable_support"]), ("arachne", "0"))
+        self.assertEqual((config["brim_type"], config["outer_wall_speed"]), ("outer_only", ["60"]))
+        self.assertEqual(stand_up(standing)[1], False)
+
+
 class Comparison(unittest.TestCase):
     def test_flat_contact(self):
         points = [(x, y, z) for x in (0, 40) for y in (0, 2) for z in (0, 60)]
@@ -177,7 +248,7 @@ class Comparison(unittest.TestCase):
             printable_area="0x0,220x0,220x220,0x220", printable_height="250", nozzle_diameter=["0.4"],
             layer_height="0.2", sparse_infill_density="15%", wall_loops="2", outer_wall_speed=["200"]))
         mesh = Mesh([(0, 0, 0), (40, 0, 0), (0, 60, 2)], [(0, 1, 2)])
-        modes = {name: template_profile(base, name, mesh)[0][1] for name in MODES}
+        modes = {name: template_profile(base, name, mesh)[0][1] for name in COMPARE_MODES}
         with TemporaryDirectory() as directory:
             path = Path(directory) / "plate.3mf"
             CrealityAdapter().export(path, mesh, "Test", ("Creality_Print V7.3.3", modes["Estándar"]),
@@ -187,10 +258,10 @@ class Comparison(unittest.TestCase):
                 model = ET.fromstring(archive.read(MODEL))
                 settings = json.loads(archive.read(SETTINGS))
             fields = [{m.get("key"): m.get("value") for m in o.findall("metadata")} for o in objects]
-            self.assertEqual([o["name"] for o in fields], list(MODES))
+            self.assertEqual([o["name"] for o in fields], list(COMPARE_MODES))
             self.assertEqual([o["sparse_infill_density"] for o in fields], ["10%", "20%", "40%", "15%"])
             self.assertEqual(fields[2]["wall_loops"], "6")
-            self.assertEqual(fields[3]["ironing_type"], "top")
+            self.assertEqual(fields[3]["wall_sequence"], "inner-outer-inner wall")
             self.assertEqual(fields[3]["outer_wall_speed"], "120")
             self.assertEqual(settings["sparse_infill_pattern"], "cubic")
             self.assertEqual(len({i.get("transform") for i in model.findall(".//{*}item")}), 4)

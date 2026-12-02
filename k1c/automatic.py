@@ -15,13 +15,14 @@ import re
 from .project import profile_kind, rectangle
 
 
-MODES = ("Pruebas", "Estándar", "Mecánica", "Visual")
+MODES = ("Pruebas", "Estándar", "Mecánica", "Visual", "Litofanía")
+COMPARE_MODES = MODES[:4]
 KINDS = ("machine", "filament", "process")
 USER_MARK = "★ "
 # Spanish label -> Creality 7.x value (InfillPattern enum in PrintConfig.cpp).
 PATTERNS = {
-    "Giroide": "gyroid",
     "Cúbico": "cubic",
+    "Giroide": "gyroid",
     "Rejilla": "grid",
     "Panal 3D": "3dhoneycomb",
     "Panal de abeja": "honeycomb",
@@ -32,12 +33,14 @@ PATTERNS = {
     "Rayo (solo sostiene techos)": "lightning",
 }
 PATTERN_LABELS = {value: label for label, value in PATTERNS.items()}
-# Part type -> (infill %, infill pattern).
+# Part type -> (infill %, infill pattern). Cubic: same X-Y and Z strength rating as
+# gyroid in the OrcaSlicer infill analysis, in less than half the print time.
 MODE_INFILL = {
     "Pruebas": (10, "grid"),
     "Estándar": (20, "cubic"),
-    "Mecánica": (40, "gyroid"),
-    "Visual": (15, "gyroid"),
+    "Mecánica": (40, "cubic"),
+    "Visual": (15, "cubic"),
+    "Litofanía": (100, "zig-zag"),
 }
 # Preset bookkeeping that never belongs in project_settings.
 META = ("type", "name", "inherits", "from", "version", "instantiation", "compatible_printers",
@@ -87,42 +90,143 @@ def cap(config, key, top):
 
 
 class Shape:
-    """Geometry facts used to choose layer height and supports."""
+    """Geometry facts used to choose layer height, wall settings and supports."""
 
     def __init__(self, mesh):
+        self.mesh = mesh
         low, high = mesh.bounds()
         self.height = high[2] - low[2]
-        self.area = self.sloped = volume = 0.
+        self.area = self.sloped = self.flat_top = volume = 0.
         lowest = highest = None
+        self.normals = []
         for face in mesh.faces:
             a, b, c = (mesh.vertices[i] for i in face)
             u = [y-x for x, y in zip(a, b)]
             v = [y-x for x, y in zip(a, c)]
             nx, ny, nz = u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]
             size = hypot(nx, ny, nz)
+            self.normals.append((nx/size, ny/size, nz/size, size/2) if size else None)
             if not size:
                 continue
             # Cross products are twice the triangle area; tiny bevels are ignored by ratio.
-            self.area += size
+            self.area += size / 2
             vertical = nz / size
             if .01 < abs(vertical) < .9999:
-                self.sloped += size
+                self.sloped += size / 2
             volume += sum((x-y)*n for x, y, n in zip(a, low, (nx, ny, nz)))
             if max(a[2], b[2], c[2]) > low[2] + 1e-6:
                 lowest = vertical if lowest is None else min(lowest, vertical)
                 highest = vertical if highest is None else max(highest, vertical)
         # Normals of a mesh with inverted winding point inwards; the volume sign tells.
+        self.outward = 1 if volume >= 0 else -1
         self.steepest_down = None
         if volume and lowest is not None:
             self.steepest_down = lowest if volume > 0 else -highest
+        self.flat_top = sum(n[3] for n, f in zip(self.normals, mesh.faces)
+                            if n and n[2] * self.outward >= .9999
+                            and max(mesh.vertices[i][2] for i in f) > low[2] + 1e-6)
+        self.cache = {}
 
     def has_slopes(self):
         return self.sloped > self.area * .01
 
     def overhangs(self, angle):
-        """True when a face hangs lower than the support threshold angle (from horizontal)."""
+        """True when a face hangs lower than `angle` measured from the horizontal."""
         return (self.steepest_down is not None and 0 < angle < 90
                 and self.steepest_down < -cos(radians(angle)))
+
+    def has_flat_tops(self):
+        """Enough flat upward area for ironing to be worth its time."""
+        return self.flat_top >= max(100., self.area * .03)
+
+    def thin_fraction(self, limit, samples=300):
+        """Share of the surface where the part is thinner than `limit` mm.
+
+        Casts a ray inwards from area-weighted sample points and looks for the
+        opposite side within `limit`. Triangles are bucketed in a uniform grid.
+        """
+        key = round(limit, 3)
+        if key in self.cache:
+            return self.cache[key]
+        import random
+        mesh, normals = self.mesh, self.normals
+        faces = [i for i, n in enumerate(normals) if n]
+        if not faces:
+            return 0.
+        size = max(limit, 1.)
+        grid = {}
+        verts = mesh.vertices
+        for i in faces:
+            a, b, c = (verts[j] for j in mesh.faces[i])
+            lo = [int((min(p[k] for p in (a, b, c))) // size) for k in range(3)]
+            hi = [int((max(p[k] for p in (a, b, c))) // size) for k in range(3)]
+            if (hi[0]-lo[0]+1) * (hi[1]-lo[1]+1) * (hi[2]-lo[2]+1) > 4096:
+                continue  # huge flat triangles cannot be the opposite side of a thin feature
+            for x in range(lo[0], hi[0]+1):
+                for y in range(lo[1], hi[1]+1):
+                    for z in range(lo[2], hi[2]+1):
+                        grid.setdefault((x, y, z), []).append(i)
+        rng = random.Random(7)
+        chosen = rng.choices(faces, weights=[normals[i][3] for i in faces], k=samples)
+        thin = 0
+        for i in chosen:
+            a, b, c = (verts[j] for j in mesh.faces[i])
+            r1, r2 = rng.random(), rng.random()
+            if r1 + r2 > 1:
+                r1, r2 = 1 - r1, 1 - r2
+            origin = [a[k] + r1*(b[k]-a[k]) + r2*(c[k]-a[k]) for k in range(3)]
+            direction = [-self.outward * normals[i][k] for k in range(3)]
+            end = [origin[k] + direction[k]*limit for k in range(3)]
+            cells = [range(int(min(origin[k], end[k]) // size), int(max(origin[k], end[k]) // size) + 1)
+                     for k in range(3)]
+            candidates = {j for x in cells[0] for y in cells[1] for z in cells[2]
+                          for j in grid.get((x, y, z), ())}
+            candidates.discard(i)
+            if any(_hit(origin, direction, [verts[v] for v in mesh.faces[j]], limit)
+                   for j in candidates):
+                thin += 1
+        self.cache[key] = thin / samples
+        return self.cache[key]
+
+
+def _hit(origin, d, tri, limit):
+    """Möller-Trumbore ray/triangle intersection within (1e-4, limit]."""
+    a, b, c = tri
+    e1 = [b[k]-a[k] for k in range(3)]
+    e2 = [c[k]-a[k] for k in range(3)]
+    p = [d[1]*e2[2]-d[2]*e2[1], d[2]*e2[0]-d[0]*e2[2], d[0]*e2[1]-d[1]*e2[0]]
+    det = sum(e1[k]*p[k] for k in range(3))
+    if abs(det) < 1e-12:
+        return False
+    s = [origin[k]-a[k] for k in range(3)]
+    u = sum(s[k]*p[k] for k in range(3)) / det
+    if u < 0 or u > 1:
+        return False
+    q = [s[1]*e1[2]-s[2]*e1[1], s[2]*e1[0]-s[0]*e1[2], s[0]*e1[1]-s[1]*e1[0]]
+    v = sum(d[k]*q[k] for k in range(3)) / det
+    if v < 0 or u + v > 1:
+        return False
+    t = sum(e2[k]*q[k] for k in range(3)) / det
+    return 1e-4 < t <= limit
+
+
+def stand_up(mesh):
+    """Lithophane orientation: plate standing on its long edge, thin axis along Y."""
+    from .mesh import Mesh
+
+    low, high = mesh.bounds()
+    sizes = [b-a for a, b in zip(low, high)]
+    thin = sizes.index(min(sizes))
+    others = [k for k in range(3) if k != thin]
+    wide = max(others, key=lambda k: sizes[k])
+    tall = next(k for k in others if k != wide)
+    order = (wide, thin, tall)
+    if order == (0, 1, 2):
+        return mesh, False
+    # A permutation of axes; swap one pair's sign if needed to keep the winding (det = +1).
+    perm_sign = {(0, 1, 2): 1, (1, 2, 0): 1, (2, 0, 1): 1}.get(order, -1)
+    vertices = [(p[wide], p[thin] * perm_sign, p[tall]) for p in mesh.vertices]
+    return Mesh(vertices, mesh.faces), True
 
 
 def choose_layer(mode, nozzle, shape, available=(), default=None, first_layer=None):
@@ -136,6 +240,9 @@ def choose_layer(mode, nozzle, shape, available=(), default=None, first_layer=No
                else "equilibrio entre tiempo y acabado")
         return layer, f"Capa de {layer:g} mm: {why}."
     candidates = [round(nozzle * f, 2) for f in (.3, .4, .5)]
+    if mode == "Litofanía":
+        return candidates[0], (f"Capa de {candidates[0]:g} mm: con la placa de pie, la altura de"
+                               " capa fija la resolución vertical de la imagen.")
     if shape is None or shape.has_slopes():
         return candidates[0], (f"Capa fina de {candidates[0]:g} mm para reducir el escalonado"
                                " de las superficies inclinadas y curvas.")
@@ -147,6 +254,33 @@ def choose_layer(mode, nozzle, shape, available=(), default=None, first_layer=No
     layer = min(candidates, key=error)
     return layer, (f"Predominan caras planas: capa de {layer:g} mm, la que mejor reproduce"
                    " la altura total de la pieza.")
+
+
+def wall_order(config, shape, notes):
+    """Inner/Outer/Inner unless steep overhangs need the outer wall to lean on an inner one."""
+    if shape is not None and shape.overhangs(45):
+        config.update(wall_sequence="inner wall/outer wall", precise_outer_wall="1")
+        notes.append("Orden de paredes interior → exterior: hay voladizos de más de 45° y la pared"
+                     " exterior necesita apoyarse en la interior. Pared precisa activada.")
+    else:
+        config.update(wall_sequence="inner-outer-inner wall", wipe_before_external_loop="1")
+        notes.append("Orden de paredes interior/exterior/interior: la pared exterior se imprime sin"
+                     " ser empujada por las interiores (mejor acabado y medidas) y la costura es más"
+                     " regular que con exterior/interior.")
+
+
+def wall_generator(config, shape, nozzle, notes, force=None):
+    width = line_width(config, "outer_wall_line_width", nozzle)
+    fraction = shape.thin_fraction(3 * width) if shape is not None else 0.
+    if force or fraction >= .05:
+        config["wall_generator"] = "arachne"
+        notes.append(force or f"Generador de paredes Arachne: el {fraction:.0%} de la superficie"
+                     f" tiene menos de {3*width:.1f} mm de grosor (detalles finos o texto) y"
+                     " Arachne varía el ancho de línea para rellenarlos sin huecos.")
+    else:
+        config["wall_generator"] = "classic"
+        notes.append("Generador de paredes clásico: ancho de línea uniforme y una sola costura por"
+                     " capa, mejor superficie. No hay zonas finas que pidan Arachne.")
 
 
 def tune(config, mode, shape, layer):
@@ -180,22 +314,55 @@ def tune(config, mode, shape, layer):
                       bottom_shell_layers=str(bottom), top_shell_thickness="1.2",
                       bottom_shell_thickness="1")
         notes.append(f"{loops} paredes (unos {loops*width:.1f} mm de contorno macizo), "
-                     f"{top} capas de techo y {bottom} de suelo.")
-        notes.append("Relleno giroide al 40 %: reparte el esfuerzo por igual en todas"
-                     " direcciones. Para piezas muy cargadas sube el relleno al 60-100 %.")
+                     f"{top} capas de techo y {bottom} de suelo: la resistencia está sobre todo"
+                     " en las paredes.")
+        notes.append("Relleno cúbico al 40 %: resistencia alta en X-Y y en Z, en menos de la mitad"
+                     " de tiempo que el giroide. Para piezas muy cargadas sube el relleno al 60-100 %.")
+        wall_order(config, shape, notes)
         notes.append("La pieza es más débil entre capas: oriéntala para que la fuerza"
                      " principal no intente separar capas.")
-    else:
+    elif mode == "Visual":
         config["wall_loops"] = str(max(3, walls))
-        config.update(ironing_type="top", seam_position="aligned",
-                      wall_sequence="inner wall/outer wall", top_shell_thickness="1")
+        config.update(seam_position="aligned", top_shell_thickness="1",
+                      infill_wall_overlap="15%", reduce_crossing_wall="1")
+        wall_generator(config, shape, nozzle, notes)
+        wall_order(config, shape, notes)
         cap(config, "outer_wall_speed", 120)
         cap(config, "outer_wall_acceleration", 2000)
         cap(config, "top_surface_speed", 150)
-        notes.append("Alisado (ironing) de las superficies superiores para dejarlas lisas.")
-        notes.append("Pared exterior más lenta (máx. 120 mm/s y 2000 mm/s²) contra las marcas"
-                     " de vibración, costura alineada y pared exterior impresa después de las interiores.")
-        notes.append("Relleno giroide al 15 %, que no se marca a través del techo.")
+        notes.append("Pared exterior a 120 mm/s y 2000 mm/s² como máximo, contra las marcas"
+                     " de vibración. Costura alineada y sin cruzar paredes en los desplazamientos.")
+        if shape is None or shape.has_flat_tops():
+            config["ironing_type"] = "top"
+            notes.append("Alisado (ironing) de las superficies superiores planas.")
+        else:
+            notes.append("Sin alisado: la pieza apenas tiene techos planos y solo alargaría la"
+                         " impresión.")
+        if shape is not None and shape.has_slopes():
+            config.update(seam_slope_type="external", seam_slope_conditional="1",
+                          scarf_joint_speed="80")
+            notes.append("Costura en bisel (scarf) solo en contornos curvos, donde la costura no"
+                         " puede esconderse en una esquina. Función beta de Creality.")
+        notes.append("Relleno cúbico al 15 % y solape relleno/pared del 15 % (recomendación de"
+                     " Creality) para que no se marque en la superficie.")
+    else:  # Litofanía
+        config.update(wall_loops="10", seam_position="aligned", enable_support="0",
+                      brim_type="outer_only", brim_width="6", ironing_type="no ironing",
+                      fuzzy_skin="none", reduce_crossing_wall="1")
+        wall_generator(config, shape, nozzle, notes,
+                       force="Generador de paredes Arachne: el grosor varía en toda la placa y"
+                             " Arachne ajusta el ancho de línea a cada grosor sin dejar huecos.")
+        cap(config, "outer_wall_speed", 60)
+        cap(config, "inner_wall_speed", 100)
+        cap(config, "internal_solid_infill_speed", 100)
+        cap(config, "outer_wall_acceleration", 2000)
+        notes.append("Placa de pie (eje fino en Y): el detalle de la imagen sale del recorrido de"
+                     " la boquilla y no del escalonado de capas.")
+        notes.append("10 paredes y relleno macizo al 100 %: la placa queda maciza, sin tramas"
+                     " internas que se vean al trasluz.")
+        notes.append("Paredes lentas (exterior 60 mm/s, interior 100 mm/s) y borde (brim) de 6 mm"
+                     " para que la placa no oscile. Sin soportes ni alisado. Usa filamento blanco.")
+        return notes
     angle = number(config.get("support_threshold_angle"), 0)
     if shape is not None and shape.overhangs(angle):
         config["enable_support"] = "1"

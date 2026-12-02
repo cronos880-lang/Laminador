@@ -9,8 +9,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .automatic import (MODES, PATTERNS, USER_MARK, Catalog, first, material_summary,
-                        pattern_label, template_profile)
+from .automatic import (COMPARE_MODES, MODES, PATTERNS, USER_MARK, Catalog, first, material_summary,
+                        pattern_label, stand_up, template_profile)
 from .mesh import load_mesh, place_flat
 from .project import (CrealityAdapter, import_profiles, installations, open_in_creality,
                       output_file, rectangle, user_preset_dirs)
@@ -30,7 +30,8 @@ class App:
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.busy = False
         self.adapter = CrealityAdapter()
-        self.mesh = self.source = self.template = self.template_base = None
+        self.mesh = self.base_mesh = self.source = self.template = self.template_base = None
+        self.standing = False
         self.profile = self.exported = self.executable = self.catalog = None
         self.installation = None
         self.labels = {}
@@ -308,8 +309,11 @@ class App:
         return lambda: catalog.recommend(mesh, nozzle, material, mode, printer)
 
     def prepare(self):
+        if self.busy:
+            return
+        self.orient()
         job = self.job(self.mode.get(), self.mesh)
-        if self.busy or job is None:
+        if job is None:
             return
         self.profile = None
 
@@ -416,11 +420,22 @@ class App:
             self.background("Validando geometría…", read, apply)
 
     def set_mesh(self, path, mesh, prepare=True):
-        self.source, self.mesh, self.exported = Path(path), mesh, None
+        self.source, self.base_mesh, self.mesh, self.exported = Path(path), mesh, mesh, None
+        self.standing = False
         self.viewer.show(mesh)
         self.analyze()
         if prepare:
             self.prepare()
+
+    def orient(self):
+        """A lithophane stands on its long edge; every other part type keeps the loaded pose."""
+        if self.base_mesh is None:
+            return
+        mesh, standing = ((stand_up(self.base_mesh)[0], True) if self.mode.get() == "Litofanía"
+                          else (self.base_mesh, False))
+        if mesh is not self.mesh:
+            self.mesh, self.standing, self.exported = mesh, standing, None
+            self.viewer.show(mesh)
 
     def import_profile(self):
         if self.busy:
@@ -441,7 +456,9 @@ class App:
         size = " × ".join(f"{b-a:.2f}" for a, b in zip(lo, hi))
         self.analysis.set(f"{self.source.name}\n\nDimensiones XYZ\n{size} mm\n\n"
                           f"{len(self.mesh.faces):,} triángulos\n\n"
-                          + (self.orientation or "Se conserva la orientación original."))
+                          + ("Placa puesta de pie sobre su lado largo para la litofanía."
+                             if self.standing else
+                             self.orientation or "Se conserva la orientación original."))
 
     # Output -----------------------------------------------------------------------
 
@@ -459,12 +476,12 @@ class App:
             return
         edits = {**self.mode_edits, self.mode.get(): [
             v if v != s else None for v, s in zip(self.field_values(), self.suggested(self.profile[1]))]}
-        jobs = {mode: self.job(mode, self.mesh) for mode in MODES}
-        mesh, name = self.mesh, self.source.stem
+        jobs = {mode: self.job(mode, self.base_mesh) for mode in COMPARE_MODES}
+        mesh, name = self.base_mesh, self.source.stem
 
         def generate():
             configs = {}
-            for mode in MODES:
+            for mode in COMPARE_MODES:
                 (application, config), _ = jobs[mode]()
                 if mode in edits:
                     fields = [v if v is not None else s

@@ -22,7 +22,10 @@ OBJECT_OPTIONS = (
     "outer_wall_speed", "inner_wall_speed", "sparse_infill_speed", "top_surface_speed",
     "bridge_flow", "ironing_flow", "xy_hole_compensation",
     "ironing_type", "ironing_spacing", "ironing_speed", "seam_position", "wall_sequence",
-    "outer_wall_acceleration", "top_surface_pattern",
+    "outer_wall_acceleration", "top_surface_pattern", "wall_generator", "precise_outer_wall",
+    "wipe_before_external_loop", "infill_wall_overlap", "seam_slope_type", "seam_slope_conditional",
+    "scarf_joint_speed", "brim_type", "brim_width", "fuzzy_skin", "inner_wall_speed",
+    "internal_solid_infill_speed",
 )
 TYPE_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 
@@ -104,7 +107,7 @@ class CrealityAdapter:
         positions = [(0, 0)]
         objects = [(name, config)]
         if comparison is not None:
-            from .automatic import MODES
+            from .automatic import COMPARE_MODES as MODES
 
             if set(comparison) != set(MODES):
                 raise ValueError("Se necesitan los cuatro modos para comparar.")
