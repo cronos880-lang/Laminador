@@ -2,14 +2,17 @@
 
 Aplicación ligera para Windows que prepara piezas para la Creality K1C. Abres un STL, eliges **tu** material (con tus temperaturas y flujo calibrados en Creality Print) y el tipo de pieza. El programa ajusta el proceso de laminado y genera un 3MF listo para abrir en Creality Print.
 
-## Requisitos
+## Instalación
 
-- Windows con Creality Print 7.2 o 7.3 instalado.
-- Python 3.10 o posterior para Windows, con Tcl/Tk y el lanzador `py` (opciones por defecto del instalador de python.org). Se prefiere 3.12 si está instalado.
+**Opción fácil (recomendada):** descarga `K1C-Print-Optimizer.exe` de la sección [Releases](https://github.com/cronos880-lang/Laminador/releases) y ábrelo. No hay que instalar nada más que Creality Print 7.2 o 7.3. La primera vez Windows SmartScreen puede avisar de que es de un editor desconocido (el ejecutable no está firmado): pulsa «Más información → Ejecutar de todas formas».
+
+**Desde el código:** con Python 3.10 o posterior para Windows (opciones por defecto de python.org), extrae el ZIP de `entregas/` y ejecuta `iniciar.cmd`.
+
+Cada persona ve sus propios perfiles de Creality Print: el programa no lleva perfiles de nadie dentro. Está pensado solo para la Creality K1C.
 
 ## Uso
 
-1. Extrae el ZIP en una carpeta y ejecuta `iniciar.cmd`.
+1. Abre `K1C-Print-Optimizer.exe` (o `iniciar.cmd` si usas el código).
 2. Comprueba la **boquilla montada** y el **perfil de impresora**. Si tienes uno propio en Creality Print aparece marcado con ★ y se elige por defecto.
 3. Elige el **material**. Tus perfiles de Creality Print salen primero, marcados con ★. Debajo del selector verás las temperaturas, el flujo y el pressure advance que se van a usar: son los de tu perfil, sin tocar.
 4. Pulsa **Importar STL o 3MF**. Las piezas planas se tumban solas sobre su cara más ancha.
@@ -54,6 +57,8 @@ El programa lee los perfiles de usuario de Creality Print en `%APPDATA%\Creality
 ## Pruebas y arquitectura
 
 `py -3 -m unittest discover -s tests -v`
+
+El ejecutable se compila en GitHub Actions (`.github/workflows/exe.yml`) al publicar una etiqueta `v*`: ejecuta las pruebas, genera el `.exe` con PyInstaller, comprueba que arranca y lo publica en Releases.
 
 - `automatic.py`: catálogo de perfiles de fábrica y de usuario, herencias, y ajustes de cada tipo de pieza.
 - `project.py`: lectura y escritura del 3MF de Creality, detección de la instalación y de las carpetas de perfiles.

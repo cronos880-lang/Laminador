@@ -1,0 +1,47 @@
+name: Ejecutable Windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pruebas
+        run: python -m unittest discover -s tests -v
+
+      - name: Compilar
+        run: |
+          python -m pip install pyinstaller==6.11.1
+          pyinstaller --noconfirm --onefile --windowed --name K1C-Print-Optimizer `
+            --add-data "k1c/formats.json;k1c" K1C-Print-Optimizer.py
+
+      - name: Comprobar que arranca
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\K1C-Print-Optimizer.exe -ArgumentList "--comprobar" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "El ejecutable no se cerró" }
+          if ($p.ExitCode -ne 0) { throw "El ejecutable terminó con código $($p.ExitCode)" }
+          Get-Content "$env:LOCALAPPDATA\K1CPrintOptimizer\diagnostico.log" -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K1C-Print-Optimizer
+          path: dist/K1C-Print-Optimizer.exe
+
+      - name: Publicar en Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/K1C-Print-Optimizer.exe --title "K1C Print Optimizer ${{ github.ref_name }}" --notes "Descarga K1C-Print-Optimizer.exe y ábrelo. Solo necesita Creality Print 7.2 o 7.3 instalado."

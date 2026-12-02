@@ -5,6 +5,7 @@ import logging
 from math import isfinite
 import os
 import re
+import sys
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -639,6 +640,9 @@ def main():
                         format="%(asctime)s %(levelname)s %(message)s")
     root = tk.Tk()
     app = App(root)
+    if "--comprobar" in sys.argv:
+        # Build check: start the whole interface, then close after a moment.
+        root.after(3000, root.destroy)
     try:
         root.mainloop()
     finally:
